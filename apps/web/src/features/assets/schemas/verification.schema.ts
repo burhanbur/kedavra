@@ -49,9 +49,9 @@ export const verificationSchema = z.object({
   method: z.enum(VERIFICATION_METHODS),
   status: z.enum(VERIFICATION_RECORD_STATUSES),
   last_error: z.string().nullable(),
-  expires_at: z.string().datetime(),
-  verified_at: z.string().datetime().nullable(),
-  created_at: z.string().datetime(),
+  expires_at: z.string().datetime({ offset: true }),
+  verified_at: z.string().datetime({ offset: true }).nullable(),
+  created_at: z.string().datetime({ offset: true }),
 })
 
 export const verificationChallengeSchema = verificationSchema.extend({

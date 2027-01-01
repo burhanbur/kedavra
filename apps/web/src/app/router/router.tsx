@@ -10,6 +10,9 @@ import { AssetDetailPage } from '@/routes/asset-detail-page'
 import { AssetCreatePage, AssetEditPage } from '@/routes/asset-form-page'
 import { AssetsPage } from '@/routes/assets-page'
 import { DashboardPage } from '@/routes/dashboard-page'
+import { FindingDetailPage } from '@/routes/finding-detail-page'
+import { FindingsPage } from '@/routes/findings-page'
+import { KeywordRulesPage } from '@/routes/keyword-rules-page'
 import { LoginPage } from '@/routes/login-page'
 import { NotFoundPage } from '@/routes/not-found-page'
 import { RouteErrorPage } from '@/routes/route-error-page'
@@ -45,22 +48,18 @@ const loginRoute = createRoute({
   component: LoginPage,
 })
 
-const dashboardRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/dashboard',
-  beforeLoad: () => {
-    if (authSession.getSnapshot().status !== 'authenticated') {
-      return redirect({ to: '/login' })
-    }
-  },
-  component: DashboardPage,
-})
-
 function requireAuth() {
   if (authSession.getSnapshot().status !== 'authenticated') {
     return redirect({ to: '/login' })
   }
 }
+
+const dashboardRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/dashboard',
+  beforeLoad: requireAuth,
+  component: DashboardPage,
+})
 
 const assetsRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -90,6 +89,27 @@ const assetEditRoute = createRoute({
   component: AssetEditPage,
 })
 
+const findingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/findings',
+  beforeLoad: requireAuth,
+  component: FindingsPage,
+})
+
+const findingDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/findings/$findingId',
+  beforeLoad: requireAuth,
+  component: FindingDetailPage,
+})
+
+const keywordRulesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/rules/keywords',
+  beforeLoad: requireAuth,
+  component: KeywordRulesPage,
+})
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
   loginRoute,
@@ -98,6 +118,9 @@ const routeTree = rootRoute.addChildren([
   assetCreateRoute,
   assetDetailRoute,
   assetEditRoute,
+  findingsRoute,
+  findingDetailRoute,
+  keywordRulesRoute,
 ])
 
 export const router = createRouter({

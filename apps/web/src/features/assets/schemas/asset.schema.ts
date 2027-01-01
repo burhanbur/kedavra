@@ -80,16 +80,16 @@ export const assetSchema = z.object({
   proxy_type: z.enum(PROXY_TYPES),
   criticality: z.enum(CRITICALITY_LEVELS),
   verification_status: z.enum(VERIFICATION_STATUSES),
-  verified_at: z.string().datetime().nullable(),
+  verified_at: z.string().datetime({ offset: true }).nullable(),
   owner_id: z.string().uuid(),
   active_scan_approved_by: z.string().uuid().nullable(),
-  active_scan_approved_at: z.string().datetime().nullable(),
+  active_scan_approved_at: z.string().datetime({ offset: true }).nullable(),
   health_score: z.number().int().min(0).max(100).nullable(),
-  last_scan_at: z.string().datetime().nullable(),
+  last_scan_at: z.string().datetime({ offset: true }).nullable(),
   tags: z.array(z.string()),
   notes: z.string().nullable(),
-  created_at: z.string().datetime(),
-  updated_at: z.string().datetime(),
+  created_at: z.string().datetime({ offset: true }),
+  updated_at: z.string().datetime({ offset: true }),
 })
 
 export const paginationMetaSchema = z.object({
