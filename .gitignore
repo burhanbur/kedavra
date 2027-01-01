@@ -1,0 +1,31 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Build & runtime outputs
+/bin/
+/dist/
+/coverage/
+/tmp/
+/uploads/
+/storage/
+apps/api/bin/
+apps/api/tmp/
+apps/api/uploads/
+apps/api/storage/
+apps/web/dist/
+apps/web/coverage/
+*.log
+
+# Node & test artifacts
+node_modules/
+playwright-report/
+test-results/

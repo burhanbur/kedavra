@@ -1,0 +1,984 @@
+openapi: 3.1.0
+info:
+  title: Fiber Starter Kit API
+  version: 0.2.0
+  description: REST API dengan uniform response envelope, JWT Bearer, Redis sessions, dan RBAC.
+servers:
+  - url: http://localhost:8080
+paths:
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Pemeriksaan liveness
+      responses:
+        "200":
+          description: Proses API hidup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Pemeriksaan readiness PostgreSQL dan Redis
+      responses:
+        "200":
+          description: Semua dependency siap.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/auth/login:
+    post:
+      tags: [Authentication]
+      summary: Login menggunakan email atau username
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Login berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      summary: Rotasi refresh token one-time-use dan perpanjang idle session
+      description: >-
+        Menerbitkan pasangan token baru dan memperpanjang expiry session dari waktu
+        refresh. Frontend harus mengganti kedua token secara atomik dan menggunakan
+        single-flight agar satu refresh token tidak dikirim paralel. Penggunaan ulang
+        refresh token mencabut sesi terkait.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: Token berhasil diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: Cabut sesi saat ini
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Logout berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/auth/me:
+    get:
+      tags: [Authentication]
+      summary: Ambil user terautentikasi saat ini
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Data pengguna berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/users:
+    get:
+      tags: [Users]
+      summary: Daftar pengguna
+      description: Membutuhkan permission `users.read`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - $ref: "#/components/parameters/Search"
+      responses:
+        "200":
+          description: Daftar pengguna berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserListEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    post:
+      tags: [Users]
+      summary: Buat pengguna
+      description: Membutuhkan permission `users.create`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserRequest"
+      responses:
+        "201":
+          description: Pengguna berhasil dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedUserEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceID"
+    get:
+      tags: [Users]
+      summary: Detail pengguna
+      description: Membutuhkan permission `users.read`.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Pengguna berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedUserEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    patch:
+      tags: [Users]
+      summary: Perbarui pengguna
+      description: >-
+        Membutuhkan permission `users.update`. Perubahan password atau penonaktifan
+        mencabut seluruh sesi pengguna sebelum data diubah. Admin sistem aktif terakhir
+        tidak dapat dinonaktifkan.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUserRequest"
+      responses:
+        "200":
+          description: Pengguna berhasil diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedUserEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    delete:
+      tags: [Users]
+      summary: Soft-delete pengguna
+      description: >-
+        Membutuhkan permission `users.delete`. Seluruh sesi dicabut sebelum pengguna
+        dihapus. Admin sistem aktif terakhir tidak dapat dihapus.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Pengguna berhasil dihapus.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/users/{id}/roles:
+    parameters:
+      - $ref: "#/components/parameters/ResourceID"
+    get:
+      tags: [RBAC]
+      summary: Role pengguna saat ini
+      description: Membutuhkan permission `roles.read`.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Role pengguna berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleListEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    put:
+      tags: [RBAC]
+      summary: Ganti seluruh role pengguna
+      description: >-
+        Membutuhkan permission `roles.assign`. Operasi berjalan atomik. Hanya admin
+        sistem aktif yang dapat menetapkan role sistem, dan admin sistem aktif terakhir
+        tidak dapat kehilangan role sistem.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignmentRequest"
+      responses:
+        "200":
+          description: Assignment role berhasil diganti.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/roles:
+    get:
+      tags: [RBAC]
+      summary: Daftar role
+      description: Membutuhkan permission `roles.read`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - $ref: "#/components/parameters/Search"
+      responses:
+        "200":
+          description: Daftar role berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleListEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    post:
+      tags: [RBAC]
+      summary: Buat role non-sistem
+      description: Membutuhkan permission `roles.create`.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoleRequest"
+      responses:
+        "201":
+          description: Role berhasil dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/roles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResourceID"
+    patch:
+      tags: [RBAC]
+      summary: Perbarui role non-sistem
+      description: Membutuhkan permission `roles.update`. Role sistem dilindungi.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRoleRequest"
+      responses:
+        "200":
+          description: Role berhasil diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    delete:
+      tags: [RBAC]
+      summary: Soft-delete role non-sistem
+      description: Membutuhkan permission `roles.delete`. Role sistem dilindungi.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Role berhasil dihapus.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/roles/{id}/permissions:
+    parameters:
+      - $ref: "#/components/parameters/ResourceID"
+    get:
+      tags: [RBAC]
+      summary: Permission role saat ini
+      description: Membutuhkan permission `permissions.read`.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Permission role berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionListEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    put:
+      tags: [RBAC]
+      summary: Ganti seluruh permission role
+      description: >-
+        Membutuhkan permission `permissions.assign`. Operasi berjalan atomik dan role
+        sistem tidak dapat diubah melalui endpoint ini.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AssignmentRequest"
+      responses:
+        "200":
+          description: Assignment permission berhasil diganti.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/permissions:
+    get:
+      tags: [RBAC]
+      summary: Katalog permission
+      description: Membutuhkan permission `permissions.read`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+        - $ref: "#/components/parameters/Search"
+      responses:
+        "200":
+          description: Daftar permission berhasil diambil.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PermissionListEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ResourceID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PerPage:
+      name: per_page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Search:
+      name: search
+      in: query
+      schema:
+        type: string
+  responses:
+    BadRequest:
+      description: Request malformed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Unauthorized:
+      description: Credential hilang, salah, kedaluwarsa, atau sudah dicabut.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Forbidden:
+      description: User terautentikasi tetapi tidak memiliki permission yang diperlukan.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Resource tidak ditemukan.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Data duplikat, resource terlindungi, atau konflik state.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ValidationError:
+      description: Payload tidak memenuhi validation rule.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    RateLimited:
+      description: Batas request per alamat IP telah terlampaui.
+      headers:
+        Retry-After:
+          description: Detik hingga fixed window saat ini berakhir.
+          schema:
+            type: integer
+            minimum: 1
+        X-RateLimit-Limit:
+          description: Jumlah request maksimum dalam satu window.
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: Sisa request dalam window saat ini.
+          schema:
+            type: integer
+            minimum: 0
+        X-RateLimit-Reset:
+          description: Detik hingga fixed window saat ini berakhir.
+          schema:
+            type: integer
+            minimum: 1
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ServiceUnavailable:
+      description: Dependency wajib sementara tidak tersedia, termasuk Redis rate limiter.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+  schemas:
+    LoginRequest:
+      type: object
+      required: [login, password]
+      additionalProperties: false
+      properties:
+        login:
+          type: string
+          minLength: 3
+          maxLength: 255
+          description: Email atau username.
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+    CreateUserRequest:
+      type: object
+      required: [username, email, password, name, is_active]
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 50
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        is_active:
+          type: boolean
+    UpdateUserRequest:
+      type: object
+      minProperties: 1
+      properties:
+        username:
+          type: string
+          minLength: 3
+          maxLength: 50
+        email:
+          type: string
+          format: email
+          maxLength: 255
+        password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 128
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        is_active:
+          type: boolean
+    CreateRoleRequest:
+      type: object
+      required: [code, name]
+      properties:
+        code:
+          type: string
+          pattern: "^[a-z][a-z0-9._-]*$"
+          minLength: 2
+          maxLength: 80
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        description:
+          type: [string, "null"]
+          maxLength: 1000
+    UpdateRoleRequest:
+      type: object
+      minProperties: 1
+      properties:
+        code:
+          type: string
+          pattern: "^[a-z][a-z0-9._-]*$"
+          minLength: 2
+          maxLength: 80
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        description:
+          type: string
+          maxLength: 1000
+    AssignmentRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+    TokenData:
+      type: object
+      required: [token_type, access_token, access_expires_at, refresh_token, refresh_expires_at]
+      properties:
+        token_type:
+          type: string
+          const: Bearer
+        access_token:
+          type: string
+        access_expires_at:
+          type: string
+          format: date-time
+        refresh_token:
+          type: string
+        refresh_expires_at:
+          type: string
+          format: date-time
+    UserData:
+      type: object
+      required: [id, username, email, name, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ManagedUserData:
+      allOf:
+        - $ref: "#/components/schemas/UserData"
+        - type: object
+          required: [is_active]
+          properties:
+            is_active:
+              type: boolean
+    RoleData:
+      type: object
+      required: [id, code, name, description, is_system, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: [string, "null"]
+        is_system:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PermissionData:
+      type: object
+      required: [id, code, name, description, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PaginationMeta:
+      type: object
+      required: [page, per_page, total, total_pages]
+      properties:
+        page:
+          type: integer
+        per_page:
+          type: integer
+        total:
+          type: integer
+          format: int64
+        total_pages:
+          type: integer
+    LoginData:
+      type: object
+      required: [tokens, user]
+      properties:
+        tokens:
+          $ref: "#/components/schemas/TokenData"
+        user:
+          $ref: "#/components/schemas/UserData"
+    ErrorBody:
+      type: object
+      required: [code, details]
+      properties:
+        code:
+          type: string
+        details: {}
+    SuccessEnvelope:
+      type: object
+      required: [success, message, data, meta, error, request_id]
+      properties:
+        success:
+          type: boolean
+          const: true
+        message:
+          type: string
+        data: {}
+        meta: {}
+        error:
+          type: "null"
+        request_id:
+          type: string
+    LoginEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/LoginData"
+    TokenEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/TokenData"
+    UserEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/UserData"
+    ManagedUserEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/ManagedUserData"
+    UserListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: "#/components/schemas/ManagedUserData"
+            meta:
+              $ref: "#/components/schemas/PaginationMeta"
+    RoleEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/RoleData"
+    RoleListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: "#/components/schemas/RoleData"
+    PermissionListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: "#/components/schemas/PermissionData"
+    ErrorEnvelope:
+      type: object
+      required: [success, message, data, meta, error, request_id]
+      properties:
+        success:
+          type: boolean
+          const: false
+        message:
+          type: string
+        data:
+          type: "null"
+        meta:
+          type: "null"
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+        request_id:
+          type: string

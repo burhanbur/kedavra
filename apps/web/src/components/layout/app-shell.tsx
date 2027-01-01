@@ -1,0 +1,55 @@
+import { LogOut, ShieldCheck } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Button } from '@/components/ui/button'
+import { useAuth } from '@/features/auth'
+
+interface AppShellProps {
+    readonly children: ReactNode
+    readonly onLogout: () => void
+}
+
+export function AppShell({ children, onLogout }: AppShellProps) {
+    const { user, logout } = useAuth()
+
+    async function handleLogout() {
+        await logout()
+        onLogout()
+    }
+
+    return (
+        <div className="min-h-screen bg-slate-50">
+            <header className="border-b border-slate-200 bg-white">
+                <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6 lg:px-8">
+                    <div className="flex items-center gap-3">
+                        <span className="grid size-10 place-items-center rounded-xl bg-indigo-600 text-white">
+                            <ShieldCheck className="size-5" aria-hidden />
+                        </span>
+                        <div>
+                            <p className="font-semibold text-slate-950">React Starter Kit</p>
+                            <p className="text-xs text-slate-500">
+                                Production-ready foundation
+                            </p>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                        <div className="hidden text-right sm:block">
+                            <p className="text-sm font-medium text-slate-900">{user?.name}</p>
+                            <p className="text-xs text-slate-500">{user?.email}</p>
+                        </div>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void handleLogout()}
+                        >
+                            <LogOut className="size-4" aria-hidden />
+                            Sign out
+                        </Button>
+                    </div>
+                </div>
+            </header>
+            <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
+                {children}
+            </main>
+        </div>
+    )
+}

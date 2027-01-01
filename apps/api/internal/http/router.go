@@ -1,0 +1,56 @@
+package http
+
+import (
+	"strings"
+
+	"github.com/bmafazi/kedavra/apps/api/internal/config"
+	httpmiddleware "github.com/bmafazi/kedavra/apps/api/internal/http/middleware"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
+	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/cors"
+)
+
+type permissionMiddleware func(permissionCode string) fiber.Handler
+
+// Routes contains HTTP handlers and authorization middleware registered by the application.
+type Routes struct {
+	Health            *HealthHandler
+	Auth              *auth.Handler
+	User              *user.Handler
+	RBAC              *rbac.Handler
+	RateLimit         fiber.Handler
+	Authenticate      fiber.Handler
+	RequirePermission permissionMiddleware
+}
+
+func Register(app *fiber.App, cfg config.Config, routes Routes) {
+	app.Use(httpmiddleware.RequestID())
+	app.Use(httpmiddleware.SecurityHeaders())
+	app.Use(cors.New(cors.Config{
+		AllowOrigins:     strings.Join(cfg.CORS.AllowedOrigins, ","),
+		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+		AllowHeaders:     "Accept,Authorization,Content-Type,X-Request-ID",
+		ExposeHeaders:    "Retry-After,X-RateLimit-Limit,X-RateLimit-Remaining,X-RateLimit-Reset,X-Request-ID",
+		AllowCredentials: cfg.CORS.AllowCredentials,
+		MaxAge:           300,
+	}))
+
+	healthGroup := app.Group("/health")
+	healthGroup.Get("/live", routes.Health.Live)
+	healthGroup.Get("/ready", routes.Health.Ready)
+
+	api := app.Group("/api/v1", routes.RateLimit)
+	auth.RegisterRoutes(api, routes.Auth, routes.Authenticate)
+	user.RegisterRoutes(api, routes.User, routes.Authenticate, userPermissionMiddleware(routes.RequirePermission))
+	rbac.RegisterRoutes(api, routes.RBAC, routes.Authenticate, rbacPermissionMiddleware(routes.RequirePermission))
+}
+
+func userPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
+	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
+}
+
+func rbacPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
+	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
+}

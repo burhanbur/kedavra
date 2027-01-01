@@ -1,0 +1,24 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Build output
+bin/
+build/
+dist/
+*.out
+*.test
+coverage.out
+
+# Runtime files
+*.log
+*.pid
+tmp/
+/storage/
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
