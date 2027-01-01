@@ -52,3 +52,9 @@ Satu tiket baru boleh pindah ke status **Review** jika:
 - Backend lulus: `go build ./...`, `go vet ./...`, `go test ./internal/...` (plus integration test bila menyentuh DB/Redis).
 - Frontend lulus: `npm run lint`, `npm run typecheck`, `npm run test` (dan Playwright untuk alur kritis).
 - Dokumentasi single source of truth di `docs/` (termasuk `schema.dbml` & OpenAPI bila berubah) sudah diperbarui.
+
+## 6. Konvensi Commit & Siklus Review PRIMA
+
+- **Commit dari tiket PRIMA**: wajib diawali kode tiket, format `[KEDAVR-XX] feat/chore/fix: <pesan commit>` (contoh: `[KEDAVR-1] chore: align Kedavra branding, env, and monorepo ports`).
+- **Commit tanpa tiket** (mis. pembaruan aturan/catatan kecil): gunakan pesan commit standar biasa (contoh: `docs: ...`).
+- **Alur status tiket PRIMA**: `To Do` → `In Progress` → **`Review`** (setelah DoD & verifikasi lulus) → **`Revised`** (bila hasil review menemukan revisi) → `Review` → `Completed`.
