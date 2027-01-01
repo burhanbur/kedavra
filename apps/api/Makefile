@@ -37,8 +37,10 @@ test-integration:
 tidy:
 	go mod tidy
 
+ROOT_COMPOSE := docker compose -f ../../compose.yml --project-directory ../..
+
 compose-up:
-	docker compose up -d postgres redis
+	$(ROOT_COMPOSE) up -d postgres redis
 
 compose-down:
-	docker compose down
+	$(ROOT_COMPOSE) down

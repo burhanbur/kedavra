@@ -1,3 +1,4 @@
+# Deprecated: gunakan compose.yml di root monorepo (../../compose.yml).
 services:
   postgres:
     image: postgres:17-alpine
