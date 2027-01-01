@@ -2,7 +2,6 @@ package auditlog
 
 import (
 	"encoding/json"
-	"math"
 	"strings"
 	"testing"
 )
@@ -11,24 +10,36 @@ type syntheticStruct struct {
 	Secret string
 }
 
-func TestRedactMetadataAllowlist(t *testing.T) {
-	rawJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+func TestRedactMetadataSchemaValidation(t *testing.T) {
 	input := map[string]any{
-		"hostname":     "app.example.ac.id",
+		// Valid schema-conforming values
 		"method":       "dns_txt",
+		"environment":  "production",
+		"app_stack":    "laravel",
+		"proxy_type":   "haproxy",
+		"severity":     "high",
 		"health_score": 88,
+		"count":        uint(3),
 		"is_approved":  true,
-		"count":        3,
-		"unknown_key":  "SYNTHETIC_UNKNOWN_KEY_SECRET",
-		"note":         "free text SYNTHETIC_FREE_TEXT_SECRET",
-		"typed_map":    map[string]string{"password": "SYNTHETIC_TYPED_MAP_SECRET"},
-		"struct_val":   syntheticStruct{Secret: "SYNTHETIC_STRUCT_SECRET"},
-		"target_host":  map[string]string{"token": "SYNTHETIC_ALLOWED_KEY_TYPED_MAP_SECRET"},
-		"rule_code":    "free text SYNTHETIC_ALLOWED_KEY_FREE_TEXT",
-		"version":      "ghp_1234567890abcdefghijklmnop",
-		"provider":     rawJWT,
-		"check_key":    "postgres://admin:SYNTHETIC_DSN_PASS@db:5432/kedavra",
-		"duration_ms":  math.NaN(),
+
+		// Dynamic untrusted identifiers & unknown keys (must be dropped)
+		"hostname":        "app.example.ac.id",
+		"target_host":     "internal.example.local",
+		"role_code":       "SYNTHETIC_ROLE_SECRET",
+		"permission_code": "assets.read",
+		"rule_code":       "SYNTHETIC_RULE_SECRET",
+		"model_name":      "SYNTHETIC_MODEL_SECRET",
+		"unknown_key":     "SYNTHETIC_UNKNOWN_SECRET",
+		"typed_map":       map[string]string{"password": "SYNTHETIC_TYPED_MAP_SECRET"},
+		"struct_val":      syntheticStruct{Secret: "SYNTHETIC_STRUCT_SECRET"},
+
+		// Single-token synthetic secrets & wrong types on known fields (must become [REDACTED])
+		"status":         "SYNTHETIC_ENUM_SECRET",
+		"category":       map[string]string{"token": "SYNTHETIC_MAP_ON_ENUM_SECRET"},
+		"findings_count": "SYNTHETIC_NUMERIC_SECRET",
+		"port":           70000,
+		"duration_ms":    float64(12.5),
+		"is_active":      "SYNTHETIC_BOOL_SECRET",
 	}
 
 	got := RedactMetadata(input)
@@ -38,36 +49,45 @@ func TestRedactMetadataAllowlist(t *testing.T) {
 	}
 	raw := string(encoded)
 
-	// Safe allowlisted fields preserved
-	if got["hostname"] != "app.example.ac.id" || got["method"] != "dns_txt" || got["health_score"] != 88 || got["is_approved"] != true || got["count"] != 3 {
-		t.Fatalf("safe allowlisted fields not preserved: %#v", got)
+	// Valid values preserved
+	if got["method"] != "dns_txt" || got["environment"] != "production" || got["app_stack"] != "laravel" ||
+		got["proxy_type"] != "haproxy" || got["severity"] != "high" || got["health_score"] != int64(88) ||
+		got["count"] != int64(3) || got["is_approved"] != true {
+		t.Fatalf("valid schema fields not preserved: %#v", got)
 	}
-	// Unknown keys dropped completely
-	for _, dropped := range []string{"unknown_key", "note", "typed_map", "struct_val"} {
+
+	// Dynamic identifiers & unknown keys dropped completely
+	for _, dropped := range []string{
+		"hostname", "target_host", "role_code", "permission_code",
+		"rule_code", "model_name", "unknown_key", "typed_map", "struct_val",
+	} {
 		if _, exists := got[dropped]; exists {
-			t.Errorf("unknown key %q must be dropped, got %v", dropped, got[dropped])
+			t.Errorf("key %q must be dropped, got %#v", dropped, got[dropped])
 		}
 	}
-	// Disallowed values on allowlisted keys redacted
-	for _, key := range []string{"target_host", "rule_code", "version", "provider", "check_key", "duration_ms"} {
-		if got[key] != redactedPlaceholder {
-			t.Errorf("allowlisted key %q expected %s, got %#v", key, redactedPlaceholder, got[key])
+
+	// Invalid enum, numeric, and bool values redacted
+	for _, redactedKey := range []string{"status", "category", "findings_count", "port", "duration_ms", "is_active"} {
+		if got[redactedKey] != redactedPlaceholder {
+			t.Errorf("field %q expected %s, got %#v", redactedKey, redactedPlaceholder, got[redactedKey])
 		}
 	}
-	// Zero synthetic secrets appear anywhere in serialized payload
+
+	// Zero synthetic secrets leak anywhere
 	for _, forbidden := range []string{
-		"SYNTHETIC_UNKNOWN_KEY_SECRET",
-		"SYNTHETIC_FREE_TEXT_SECRET",
+		"SYNTHETIC_ROLE_SECRET",
+		"SYNTHETIC_RULE_SECRET",
+		"SYNTHETIC_MODEL_SECRET",
+		"SYNTHETIC_UNKNOWN_SECRET",
 		"SYNTHETIC_TYPED_MAP_SECRET",
 		"SYNTHETIC_STRUCT_SECRET",
-		"SYNTHETIC_ALLOWED_KEY_TYPED_MAP_SECRET",
-		"SYNTHETIC_ALLOWED_KEY_FREE_TEXT",
-		"SYNTHETIC_DSN_PASS",
-		"ghp_1234567890",
-		rawJWT,
+		"SYNTHETIC_ENUM_SECRET",
+		"SYNTHETIC_MAP_ON_ENUM_SECRET",
+		"SYNTHETIC_NUMERIC_SECRET",
+		"SYNTHETIC_BOOL_SECRET",
 	} {
 		if strings.Contains(raw, forbidden) {
-			t.Errorf("forbidden value %q leaked in metadata: %s", forbidden, raw)
+			t.Errorf("synthetic secret %q leaked in metadata: %s", forbidden, raw)
 		}
 	}
 }
@@ -76,8 +96,8 @@ func TestRedactMetadataEmptyAndNil(t *testing.T) {
 	if len(RedactMetadata(nil)) != 0 {
 		t.Fatal("expected empty map for nil input")
 	}
-	got := RedactMetadata(map[string]any{"hostname": nil})
-	if val, ok := got["hostname"]; !ok || val != nil {
-		t.Fatalf("expected nil preserved for allowlisted key, got %#v", got)
+	got := RedactMetadata(map[string]any{"method": nil})
+	if val, ok := got["method"]; !ok || val != nil {
+		t.Fatalf("expected nil preserved for known key, got %#v", got)
 	}
 }

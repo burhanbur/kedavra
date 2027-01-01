@@ -34,7 +34,7 @@ func (f *fakeStore) List(_ context.Context, _ pagination.Params, filter ListFilt
 	return f.rows, f.total, nil
 }
 
-func TestServiceRecordRedactsSecrets(t *testing.T) {
+func TestServiceRecordRejectsSyntheticTokenSecretsOnEnumAndNumeric(t *testing.T) {
 	store := &fakeStore{}
 	svc := NewService(store)
 	actorID := uuid.New()
@@ -47,12 +47,22 @@ func TestServiceRecordRedactsSecrets(t *testing.T) {
 		ResourceID:   &resID,
 		IPAddress:    "203.0.113.10",
 		Metadata: map[string]any{
-			"method":    "dns_txt",
-			"password":  "should-never-be-stored",
-			"token":     "raw-token-value",
+			// Valid typed/enum fields (must be stored)
+			"method":       "dns_txt",
+			"environment":  "staging",
+			"health_score": 92,
+			"is_approved":  true,
+
+			// Single-token synthetic secrets on enum & numeric fields (must become [REDACTED])
+			"status":         "SYNTHETIC_SINGLE_TOKEN_ENUM_SECRET",
+			"app_stack":      "SYNTHETIC_SINGLE_TOKEN_STACK_SECRET",
+			"findings_count": "SYNTHETIC_SINGLE_TOKEN_NUM_SECRET",
+			"port":           "SYNTHETIC_SINGLE_TOKEN_PORT_SECRET",
+
+			// Unknown keys & dynamic untrusted identifiers (must be dropped)
+			"password":  "SYNTHETIC_PASSWORD_SECRET",
 			"typed_map": map[string]string{"secret": "SYNTHETIC_TYPED_MAP_STORE_SECRET"},
-			"hostname":  "note with SYNTHETIC_FREE_TEXT_STORE_SECRET",
-			"role_code": map[string]string{"api_key": "SYNTHETIC_ALLOWED_TYPED_MAP_STORE_SECRET"},
+			"hostname":  "SYNTHETIC_DYNAMIC_HOST_SECRET",
 		},
 	})
 	if err != nil {
@@ -67,11 +77,13 @@ func TestServiceRecordRedactsSecrets(t *testing.T) {
 	}
 	rawMeta := string(saved.Metadata)
 	for _, forbidden := range []string{
-		"should-never-be-stored",
-		"raw-token-value",
+		"SYNTHETIC_SINGLE_TOKEN_ENUM_SECRET",
+		"SYNTHETIC_SINGLE_TOKEN_STACK_SECRET",
+		"SYNTHETIC_SINGLE_TOKEN_NUM_SECRET",
+		"SYNTHETIC_SINGLE_TOKEN_PORT_SECRET",
+		"SYNTHETIC_PASSWORD_SECRET",
 		"SYNTHETIC_TYPED_MAP_STORE_SECRET",
-		"SYNTHETIC_FREE_TEXT_STORE_SECRET",
-		"SYNTHETIC_ALLOWED_TYPED_MAP_STORE_SECRET",
+		"SYNTHETIC_DYNAMIC_HOST_SECRET",
 	} {
 		if strings.Contains(rawMeta, forbidden) {
 			t.Fatalf("secret %q leaked in persisted metadata: %s", forbidden, rawMeta)
@@ -81,14 +93,18 @@ func TestServiceRecordRedactsSecrets(t *testing.T) {
 	if err := json.Unmarshal(saved.Metadata, &decoded); err != nil {
 		t.Fatalf("invalid metadata json: %v", err)
 	}
-	if decoded["method"] != "dns_txt" || decoded["hostname"] != redactedPlaceholder || decoded["role_code"] != redactedPlaceholder {
-		t.Fatalf("unexpected sanitized metadata: %v", decoded)
+	if decoded["method"] != "dns_txt" || decoded["environment"] != "staging" || decoded["health_score"] != float64(92) || decoded["is_approved"] != true {
+		t.Fatalf("valid fields not preserved: %v", decoded)
 	}
-	if _, exists := decoded["password"]; exists {
-		t.Fatalf("unknown key password must be dropped: %v", decoded)
+	for _, k := range []string{"status", "app_stack", "findings_count", "port"} {
+		if decoded[k] != redactedPlaceholder {
+			t.Fatalf("field %q expected [REDACTED], got %v", k, decoded[k])
+		}
 	}
-	if _, exists := decoded["typed_map"]; exists {
-		t.Fatalf("unknown key typed_map must be dropped: %v", decoded)
+	for _, dropped := range []string{"password", "typed_map", "hostname"} {
+		if _, exists := decoded[dropped]; exists {
+			t.Fatalf("key %q must be dropped, got %v", dropped, decoded[dropped])
+		}
 	}
 }
 
