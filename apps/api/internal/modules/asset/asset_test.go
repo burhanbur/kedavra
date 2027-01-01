@@ -7,8 +7,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	httpprincipal "github.com/bmafazi/kedavra/apps/api/internal/http/principal"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
@@ -23,6 +26,18 @@ import (
 type fakeStore struct {
 	items   map[uuid.UUID]Asset
 	lastErr error
+}
+
+func (f *fakeStore) WithinTx(_ context.Context, fn func(txStore store, tx *gorm.DB) error) error {
+	snapshot := make(map[uuid.UUID]Asset, len(f.items))
+	for k, v := range f.items {
+		snapshot[k] = v
+	}
+	if err := fn(f, nil); err != nil {
+		f.items = snapshot
+		return err
+	}
+	return nil
 }
 
 func newFakeStore() *fakeStore {
@@ -76,9 +91,13 @@ func (f *fakeStore) Delete(_ context.Context, id uuid.UUID) error {
 
 type fakeAudit struct {
 	entries []auditlog.Entry
+	err     error
 }
 
-func (a *fakeAudit) Record(_ context.Context, entry auditlog.Entry) error {
+func (a *fakeAudit) RecordInTx(_ context.Context, _ *gorm.DB, entry auditlog.Entry) error {
+	if a.err != nil {
+		return a.err
+	}
 	a.entries = append(a.entries, entry)
 	return nil
 }
@@ -94,6 +113,10 @@ func TestNormalizeBaseURL(t *testing.T) {
 		{name: "https clean", raw: "https://Portal.Example.AC.ID/", wantURL: "https://portal.example.ac.id", wantHost: "portal.example.ac.id"},
 		{name: "default port stripped", raw: "https://example.ac.id:443/app/", wantURL: "https://example.ac.id/app", wantHost: "example.ac.id"},
 		{name: "custom port kept", raw: "http://lab.local:8090/v1", wantURL: "http://lab.local:8090/v1", wantHost: "lab.local"},
+		{name: "escaped slash preserved", raw: "https://example.ac.id/a%2Fb", wantURL: "https://example.ac.id/a%2Fb", wantHost: "example.ac.id"},
+		{name: "escaped slash trailing slash trimmed only", raw: "https://example.ac.id/a%2Fb/", wantURL: "https://example.ac.id/a%2Fb", wantHost: "example.ac.id"},
+		{name: "trailing escaped slash kept", raw: "https://example.ac.id/app%2F", wantURL: "https://example.ac.id/app%2F", wantHost: "example.ac.id"},
+		{name: "escaped space preserved", raw: "https://example.ac.id/app%20v1/", wantURL: "https://example.ac.id/app%20v1", wantHost: "example.ac.id"},
 		{name: "reject userinfo", raw: "https://user:pass@example.ac.id", wantErr: true},
 		{name: "reject query", raw: "https://example.ac.id?a=1", wantErr: true},
 		{name: "reject fragment", raw: "https://example.ac.id#top", wantErr: true},
@@ -190,6 +213,99 @@ func TestServiceUpdateResetsVerificationOnTargetChange(t *testing.T) {
 	}
 }
 
+func TestServiceUpdateResetsVerificationOnEscapedPathChange(t *testing.T) {
+	store := newFakeStore()
+	audit := &fakeAudit{}
+	svc := NewService(store, audit)
+	actorID := uuid.New()
+
+	created, err := svc.Create(context.Background(), CreateRequest{
+		Name:        "Portal Kampus",
+		BaseURL:     "https://portal.kampus.ac.id/a/b",
+		Environment: "production",
+		AppStack:    "laravel",
+		ProxyType:   "nginx",
+		Criticality: "high",
+	}, actorID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Create error = %v", err)
+	}
+
+	stored := store.items[created.ID]
+	now := time.Now().UTC()
+	stored.VerificationStatus = "verified"
+	stored.VerifiedAt = &now
+	store.items[created.ID] = stored
+
+	escapedURL := "https://portal.kampus.ac.id/a%2Fb"
+	updated, err := svc.Update(context.Background(), created.ID.String(), UpdateRequest{BaseURL: &escapedURL}, actorID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Update escaped path error = %v", err)
+	}
+	if updated.BaseURL != escapedURL {
+		t.Fatalf("BaseURL = %q, want %q", updated.BaseURL, escapedURL)
+	}
+	if updated.VerificationStatus != VerificationUnverified || updated.VerifiedAt != nil {
+		t.Fatalf("expected verification reset on /a/b -> /a%%2Fb, got status=%q verified_at=%v", updated.VerificationStatus, updated.VerifiedAt)
+	}
+}
+
+func TestServiceAuditFailureRollsBackMutations(t *testing.T) {
+	store := newFakeStore()
+	audit := &fakeAudit{}
+	svc := NewService(store, audit)
+	actorID := uuid.New()
+	simErr := errors.New("audit write failed")
+
+	// Create rollback
+	audit.err = simErr
+	if _, err := svc.Create(context.Background(), CreateRequest{
+		Name:        "Rollback Target",
+		BaseURL:     "https://rollback.kampus.ac.id",
+		Environment: "staging",
+		AppStack:    "laravel",
+		ProxyType:   "nginx",
+		Criticality: "medium",
+	}, actorID, "127.0.0.1"); !errors.Is(err, simErr) {
+		t.Fatalf("Create error = %v, want %v", err, simErr)
+	}
+	if len(store.items) != 0 {
+		t.Fatalf("expected no persisted asset after audit failure on Create, got %d", len(store.items))
+	}
+
+	// Seed committed asset
+	audit.err = nil
+	created, err := svc.Create(context.Background(), CreateRequest{
+		Name:        "Original",
+		BaseURL:     "https://orig.kampus.ac.id",
+		Environment: "production",
+		AppStack:    "go_fiber",
+		ProxyType:   "haproxy",
+		Criticality: "high",
+	}, actorID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("seed Create error = %v", err)
+	}
+
+	// Update rollback
+	audit.err = simErr
+	newName := "Changed"
+	if _, err := svc.Update(context.Background(), created.ID.String(), UpdateRequest{Name: &newName}, actorID, "127.0.0.1"); !errors.Is(err, simErr) {
+		t.Fatalf("Update error = %v, want %v", err, simErr)
+	}
+	if got := store.items[created.ID].Name; got != "Original" {
+		t.Fatalf("asset name mutated despite audit failure: got %q, want %q", got, "Original")
+	}
+
+	// Delete rollback
+	if err := svc.Delete(context.Background(), created.ID.String(), actorID, "127.0.0.1"); !errors.Is(err, simErr) {
+		t.Fatalf("Delete error = %v, want %v", err, simErr)
+	}
+	if _, exists := store.items[created.ID]; !exists {
+		t.Fatalf("asset deleted despite audit failure")
+	}
+}
+
 func TestHandlerCRUDAndRBAC(t *testing.T) {
 	store := newFakeStore()
 	audit := &fakeAudit{}
@@ -241,6 +357,12 @@ func TestHandlerCRUDAndRBAC(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201, got %v / %v", resp, err)
 	}
+	var createdEnv struct {
+		Data Response `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&createdEnv); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
 
 	// Duplicate hostname+env -> 409
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/assets", bytes.NewReader(body))
@@ -248,6 +370,50 @@ func TestHandlerCRUDAndRBAC(t *testing.T) {
 	resp, err = app.Test(req2)
 	if err != nil || resp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409 conflict, got %v / %v", resp, err)
+	}
+
+	assetPath := "/api/v1/assets/" + createdEnv.Data.ID.String()
+
+	patchJSON := func(payload string) Response {
+		t.Helper()
+		preq := httptest.NewRequest(http.MethodPatch, assetPath, strings.NewReader(payload))
+		preq.Header.Set("Content-Type", "application/json")
+		presp, perr := app.Test(preq)
+		if perr != nil || presp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH %s status=%v err=%v", payload, presp, perr)
+		}
+		var out struct {
+			Data Response `json:"data"`
+		}
+		if derr := json.NewDecoder(presp.Body).Decode(&out); derr != nil {
+			t.Fatalf("decode PATCH response: %v", derr)
+		}
+		return out.Data
+	}
+
+	// Set note
+	if got := patchJSON(`{"notes":"Catatan awal"}`); got.Notes == nil || *got.Notes != "Catatan awal" {
+		t.Fatalf("expected note set, got %v", got.Notes)
+	}
+	// Omit notes -> keep existing
+	if got := patchJSON(`{"name":"OJS Jurnal Updated"}`); got.Notes == nil || *got.Notes != "Catatan awal" {
+		t.Fatalf("expected omitted notes preserved, got %v", got.Notes)
+	}
+	// Explicit null -> clear notes
+	if got := patchJSON(`{"notes":null}`); got.Notes != nil {
+		t.Fatalf("expected null notes to clear note, got %q", *got.Notes)
+	}
+	// Restore then clear via whitespace
+	_ = patchJSON(`{"notes":"Catatan lagi"}`)
+	if got := patchJSON(`{"notes":"   "}`); got.Notes != nil {
+		t.Fatalf("expected blank notes to clear note, got %q", *got.Notes)
+	}
+	// Over max length -> 422
+	tooLong := `{"notes":"` + strings.Repeat("a", 2001) + `"}`
+	lreq := httptest.NewRequest(http.MethodPatch, assetPath, strings.NewReader(tooLong))
+	lreq.Header.Set("Content-Type", "application/json")
+	if lresp, lerr := app.Test(lreq); lerr != nil || lresp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for oversized notes, got %v / %v", lresp, lerr)
 	}
 
 	// Permission denied -> 403

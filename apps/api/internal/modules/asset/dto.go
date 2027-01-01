@@ -1,6 +1,7 @@
 package asset
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,7 +18,28 @@ const (
 	VerificationUnverified = "unverified"
 	maxTagsCount           = 20
 	maxTagLength           = 40
+	maxNotesLength         = 2000
 )
+
+// NullableString distinguishes an omitted JSON field from an explicit null or string value.
+type NullableString struct {
+	Set   bool
+	Value *string
+}
+
+func (n *NullableString) UnmarshalJSON(data []byte) error {
+	n.Set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		n.Value = nil
+		return nil
+	}
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	n.Value = &value
+	return nil
+}
 
 type CreateRequest struct {
 	Name        string   `json:"name" validate:"required,min=1,max=150"`
@@ -31,14 +53,14 @@ type CreateRequest struct {
 }
 
 type UpdateRequest struct {
-	Name        *string   `json:"name" validate:"omitempty,min=1,max=150"`
-	BaseURL     *string   `json:"base_url" validate:"omitempty,max=512"`
-	Environment *string   `json:"environment" validate:"omitempty,oneof=production staging development lab"`
-	AppStack    *string   `json:"app_stack" validate:"omitempty,oneof=laravel go_fiber react wordpress ojs codeigniter3 express other"`
-	ProxyType   *string   `json:"proxy_type" validate:"omitempty,oneof=none nginx apache2 haproxy cloudflare other"`
-	Criticality *string   `json:"criticality" validate:"omitempty,oneof=low medium high critical"`
-	Tags        *[]string `json:"tags" validate:"omitempty,max=20"`
-	Notes       *string   `json:"notes" validate:"omitempty,max=2000"`
+	Name        *string        `json:"name" validate:"omitempty,min=1,max=150"`
+	BaseURL     *string        `json:"base_url" validate:"omitempty,max=512"`
+	Environment *string        `json:"environment" validate:"omitempty,oneof=production staging development lab"`
+	AppStack    *string        `json:"app_stack" validate:"omitempty,oneof=laravel go_fiber react wordpress ojs codeigniter3 express other"`
+	ProxyType   *string        `json:"proxy_type" validate:"omitempty,oneof=none nginx apache2 haproxy cloudflare other"`
+	Criticality *string        `json:"criticality" validate:"omitempty,oneof=low medium high critical"`
+	Tags        *[]string      `json:"tags" validate:"omitempty,max=20"`
+	Notes       NullableString `json:"notes"`
 }
 
 type ListFilter struct {
@@ -121,7 +143,7 @@ func NormalizeBaseURL(raw string) (string, string, error) {
 		}
 	}
 
-	cleanPath := strings.TrimRight(parsed.Path, "/")
+	cleanPath := strings.TrimRight(parsed.EscapedPath(), "/")
 	normalizedURL := scheme + "://" + hostPort + cleanPath
 	if len(normalizedURL) > 512 {
 		return "", "", fmt.Errorf("URL website maksimal 512 karakter")

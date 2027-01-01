@@ -3,6 +3,7 @@ package auditlog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/apperror"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/pagination"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type store interface {
@@ -28,24 +30,44 @@ func NewService(s store) *Service {
 
 // Record sanitizes metadata and persists a new audit log entry.
 func (s *Service) Record(ctx context.Context, entry Entry) error {
+	record, err := buildAuditLog(entry)
+	if err != nil {
+		return err
+	}
+	return s.store.Create(ctx, record)
+}
+
+// RecordInTx sanitizes metadata and persists a new audit log entry inside an existing transaction.
+func (s *Service) RecordInTx(ctx context.Context, tx *gorm.DB, entry Entry) error {
+	if tx == nil {
+		return errors.New("audit log transaction is required")
+	}
+	record, err := buildAuditLog(entry)
+	if err != nil {
+		return err
+	}
+	return NewRepository(tx).Create(ctx, record)
+}
+
+func buildAuditLog(entry Entry) (AuditLog, error) {
 	action := strings.TrimSpace(entry.Action)
 	resourceType := strings.TrimSpace(entry.ResourceType)
 	if action == "" || len(action) > 120 {
-		return apperror.BadRequest("Action audit log tidak valid.")
+		return AuditLog{}, apperror.BadRequest("Action audit log tidak valid.")
 	}
 	if resourceType == "" || len(resourceType) > 80 {
-		return apperror.BadRequest("Resource type audit log tidak valid.")
+		return AuditLog{}, apperror.BadRequest("Resource type audit log tidak valid.")
 	}
 
 	id, err := uuid.NewV7()
 	if err != nil {
-		return fmt.Errorf("generate audit log ID: %w", err)
+		return AuditLog{}, fmt.Errorf("generate audit log ID: %w", err)
 	}
 
 	sanitized := RedactMetadata(entry.Metadata)
 	metaBytes, err := json.Marshal(sanitized)
 	if err != nil {
-		return fmt.Errorf("marshal audit metadata: %w", err)
+		return AuditLog{}, fmt.Errorf("marshal audit metadata: %w", err)
 	}
 
 	var ipPtr *string
@@ -57,7 +79,7 @@ func (s *Service) Record(ctx context.Context, entry Entry) error {
 		ipPtr = &ip
 	}
 
-	record := AuditLog{
+	return AuditLog{
 		ID:           id,
 		ActorID:      entry.ActorID,
 		Action:       action,
@@ -66,8 +88,7 @@ func (s *Service) Record(ctx context.Context, entry Entry) error {
 		Metadata:     json.RawMessage(metaBytes),
 		IPAddress:    ipPtr,
 		CreatedAt:    time.Now().UTC(),
-	}
-	return s.store.Create(ctx, record)
+	}, nil
 }
 
 // List returns paginated audit log entries matching the supplied filter.

@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/apperror"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/pagination"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type store interface {
@@ -21,10 +23,11 @@ type store interface {
 	List(ctx context.Context, params pagination.Params, filter ListFilter) ([]Asset, int64, error)
 	Update(ctx context.Context, item Asset) (Asset, error)
 	Delete(ctx context.Context, id uuid.UUID) error
+	WithinTx(ctx context.Context, fn func(txStore store, tx *gorm.DB) error) error
 }
 
 type auditRecorder interface {
-	Record(ctx context.Context, entry auditlog.Entry) error
+	RecordInTx(ctx context.Context, tx *gorm.DB, entry auditlog.Entry) error
 }
 
 type Service struct {
@@ -104,34 +107,37 @@ func (s *Service) Create(ctx context.Context, req CreateRequest, actorID uuid.UU
 		}
 	}
 
-	created, err := s.store.Create(ctx, Asset{
-		ID:                 id,
-		Name:               name,
-		BaseURL:            baseURL,
-		Hostname:           hostname,
-		Environment:        req.Environment,
-		AppStack:           req.AppStack,
-		ProxyType:          req.ProxyType,
-		Criticality:        req.Criticality,
-		VerificationStatus: VerificationUnverified,
-		OwnerID:            actorID,
-		Tags:               json.RawMessage(tagsJSON),
-		Notes:              notes,
-		CreatedAt:          now,
-		UpdatedAt:          now,
-	})
-	if err != nil {
-		return Response{}, mapStoreError(err)
-	}
-
-	if err := s.recordAudit(ctx, actorID, "asset.created", created.ID, ipAddress, map[string]any{
-		"environment":         created.Environment,
-		"app_stack":           created.AppStack,
-		"proxy_type":          created.ProxyType,
-		"severity":            created.Criticality,
-		"verification_status": created.VerificationStatus,
+	var created Asset
+	if err := s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
+		var createErr error
+		created, createErr = txStore.Create(ctx, Asset{
+			ID:                 id,
+			Name:               name,
+			BaseURL:            baseURL,
+			Hostname:           hostname,
+			Environment:        req.Environment,
+			AppStack:           req.AppStack,
+			ProxyType:          req.ProxyType,
+			Criticality:        req.Criticality,
+			VerificationStatus: VerificationUnverified,
+			OwnerID:            actorID,
+			Tags:               json.RawMessage(tagsJSON),
+			Notes:              notes,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		})
+		if createErr != nil {
+			return createErr
+		}
+		return s.recordAuditInTx(ctx, tx, actorID, "asset.created", created.ID, ipAddress, map[string]any{
+			"environment":         created.Environment,
+			"app_stack":           created.AppStack,
+			"proxy_type":          created.ProxyType,
+			"severity":            created.Criticality,
+			"verification_status": created.VerificationStatus,
+		})
 	}); err != nil {
-		return Response{}, err
+		return Response{}, mapStoreError(err)
 	}
 	return toResponse(created), nil
 }
@@ -141,85 +147,96 @@ func (s *Service) Update(ctx context.Context, rawID string, req UpdateRequest, a
 	if err != nil {
 		return Response{}, err
 	}
-	existing, err := s.store.GetByID(ctx, id)
-	if err != nil {
-		return Response{}, mapStoreError(err)
-	}
-
-	prevStatus := existing.VerificationStatus
-	resetVerification := false
-
-	if req.Name != nil {
-		name := strings.TrimSpace(*req.Name)
-		if name == "" {
-			return Response{}, apperror.BadRequest("Nama website tidak boleh kosong.")
+	var updated Asset
+	if err := s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
+		existing, txErr := txStore.GetByID(ctx, id)
+		if txErr != nil {
+			return txErr
 		}
-		existing.Name = name
-	}
-	if req.BaseURL != nil {
-		baseURL, hostname, urlErr := NormalizeBaseURL(*req.BaseURL)
-		if urlErr != nil {
-			return Response{}, apperror.BadRequest(urlErr.Error())
+
+		prevStatus := existing.VerificationStatus
+		resetVerification := false
+
+		if req.Name != nil {
+			name := strings.TrimSpace(*req.Name)
+			if name == "" {
+				return apperror.BadRequest("Nama website tidak boleh kosong.")
+			}
+			existing.Name = name
 		}
-		if baseURL != existing.BaseURL || hostname != existing.Hostname {
-			existing.BaseURL = baseURL
-			existing.Hostname = hostname
+		if req.BaseURL != nil {
+			baseURL, hostname, urlErr := NormalizeBaseURL(*req.BaseURL)
+			if urlErr != nil {
+				return apperror.BadRequest(urlErr.Error())
+			}
+			if baseURL != existing.BaseURL || hostname != existing.Hostname {
+				existing.BaseURL = baseURL
+				existing.Hostname = hostname
+				resetVerification = true
+			}
+		}
+		if req.Environment != nil && *req.Environment != existing.Environment {
+			existing.Environment = *req.Environment
 			resetVerification = true
 		}
-	}
-	if req.Environment != nil && *req.Environment != existing.Environment {
-		existing.Environment = *req.Environment
-		resetVerification = true
-	}
-	if req.AppStack != nil {
-		existing.AppStack = *req.AppStack
-	}
-	if req.ProxyType != nil {
-		existing.ProxyType = *req.ProxyType
-	}
-	if req.Criticality != nil {
-		existing.Criticality = *req.Criticality
-	}
-	if req.Tags != nil {
-		tags, tagErr := NormalizeTags(*req.Tags)
-		if tagErr != nil {
-			return Response{}, apperror.BadRequest(tagErr.Error())
+		if req.AppStack != nil {
+			existing.AppStack = *req.AppStack
 		}
-		tagsJSON, mErr := json.Marshal(tags)
-		if mErr != nil {
-			return Response{}, fmt.Errorf("marshal tags: %w", mErr)
+		if req.ProxyType != nil {
+			existing.ProxyType = *req.ProxyType
 		}
-		existing.Tags = json.RawMessage(tagsJSON)
-	}
-	if req.Notes != nil {
-		trimmed := strings.TrimSpace(*req.Notes)
-		if trimmed == "" {
-			existing.Notes = nil
-		} else {
-			existing.Notes = &trimmed
+		if req.Criticality != nil {
+			existing.Criticality = *req.Criticality
 		}
-	}
+		if req.Tags != nil {
+			tags, tagErr := NormalizeTags(*req.Tags)
+			if tagErr != nil {
+				return apperror.BadRequest(tagErr.Error())
+			}
+			tagsJSON, mErr := json.Marshal(tags)
+			if mErr != nil {
+				return fmt.Errorf("marshal tags: %w", mErr)
+			}
+			existing.Tags = json.RawMessage(tagsJSON)
+		}
+		if req.Notes.Set {
+			if req.Notes.Value == nil {
+				existing.Notes = nil
+			} else {
+				if utf8.RuneCountInString(*req.Notes.Value) > maxNotesLength {
+					return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Data tidak valid.", map[string][]string{
+						"notes": {fmt.Sprintf("notes maksimal %d karakter.", maxNotesLength)},
+					})
+				}
+				trimmed := strings.TrimSpace(*req.Notes.Value)
+				if trimmed == "" {
+					existing.Notes = nil
+				} else {
+					existing.Notes = &trimmed
+				}
+			}
+		}
 
-	// Changing target URL, hostname, or environment invalidates prior domain ownership verification.
-	if resetVerification {
-		existing.VerificationStatus = VerificationUnverified
-		existing.VerifiedAt = nil
-	}
-	existing.UpdatedAt = time.Now().UTC()
+		// Changing target URL, hostname, or environment invalidates prior domain ownership verification.
+		if resetVerification {
+			existing.VerificationStatus = VerificationUnverified
+			existing.VerifiedAt = nil
+		}
+		existing.UpdatedAt = time.Now().UTC()
 
-	updated, err := s.store.Update(ctx, existing)
-	if err != nil {
-		return Response{}, mapStoreError(err)
-	}
-
-	if err := s.recordAudit(ctx, actorID, "asset.updated", updated.ID, ipAddress, map[string]any{
-		"environment":     updated.Environment,
-		"app_stack":       updated.AppStack,
-		"proxy_type":      updated.ProxyType,
-		"previous_status": prevStatus,
-		"new_status":      updated.VerificationStatus,
+		updated, txErr = txStore.Update(ctx, existing)
+		if txErr != nil {
+			return txErr
+		}
+		return s.recordAuditInTx(ctx, tx, actorID, "asset.updated", updated.ID, ipAddress, map[string]any{
+			"environment":     updated.Environment,
+			"app_stack":       updated.AppStack,
+			"proxy_type":      updated.ProxyType,
+			"previous_status": prevStatus,
+			"new_status":      updated.VerificationStatus,
+		})
 	}); err != nil {
-		return Response{}, err
+		return Response{}, mapStoreError(err)
 	}
 	return toResponse(updated), nil
 }
@@ -229,20 +246,23 @@ func (s *Service) Delete(ctx context.Context, rawID string, actorID uuid.UUID, i
 	if err != nil {
 		return err
 	}
-	existing, err := s.store.GetByID(ctx, id)
-	if err != nil {
-		return mapStoreError(err)
-	}
-	if err := s.store.Delete(ctx, id); err != nil {
-		return mapStoreError(err)
-	}
-	return s.recordAudit(ctx, actorID, "asset.deleted", id, ipAddress, map[string]any{
-		"environment": existing.Environment,
-		"app_stack":   existing.AppStack,
+	err = s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
+		existing, txErr := txStore.GetByID(ctx, id)
+		if txErr != nil {
+			return txErr
+		}
+		if txErr := txStore.Delete(ctx, id); txErr != nil {
+			return txErr
+		}
+		return s.recordAuditInTx(ctx, tx, actorID, "asset.deleted", id, ipAddress, map[string]any{
+			"environment": existing.Environment,
+			"app_stack":   existing.AppStack,
+		})
 	})
+	return mapStoreError(err)
 }
 
-func (s *Service) recordAudit(ctx context.Context, actorID uuid.UUID, action string, resourceID uuid.UUID, ip string, meta map[string]any) error {
+func (s *Service) recordAuditInTx(ctx context.Context, tx *gorm.DB, actorID uuid.UUID, action string, resourceID uuid.UUID, ip string, meta map[string]any) error {
 	if s.audit == nil {
 		return nil
 	}
@@ -250,7 +270,7 @@ func (s *Service) recordAudit(ctx context.Context, actorID uuid.UUID, action str
 	if actorID != uuid.Nil {
 		actorPtr = &actorID
 	}
-	return s.audit.Record(ctx, auditlog.Entry{
+	return s.audit.RecordInTx(ctx, tx, auditlog.Entry{
 		ActorID:      actorPtr,
 		Action:       action,
 		ResourceType: "asset",

@@ -25,6 +25,12 @@ func NewRepository(db *gorm.DB) *Repository {
 	return &Repository{db: db}
 }
 
+func (r *Repository) WithinTx(ctx context.Context, fn func(txStore store, tx *gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(NewRepository(tx), tx)
+	})
+}
+
 func (r *Repository) Create(ctx context.Context, item Asset) (Asset, error) {
 	if err := r.db.WithContext(ctx).Create(&item).Error; err != nil {
 		if isUniqueViolation(err) {

@@ -707,7 +707,8 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
     patch:
       tags: [Assets]
-      summary: Ubah data website (mengubah URL/environment me-reset status verifikasi)
+      summary: Ubah data website secara parsial (mengubah URL/environment me-reset status verifikasi)
+      description: Field yang tidak dikirim mempertahankan nilai sebelumnya. Untuk `notes`, mengirim `null` atau string kosong/spasi menghapus catatan menjadi `null`. Mutasi aset dan penulisan audit log berjalan atomik dalam satu transaksi database.
       security:
         - bearerAuth: []
       parameters:
@@ -723,6 +724,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AssetEnvelope" }
+        "400":
+          description: Format JSON, ID, atau input URL/tag tidak valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "404":
           description: Asset tidak ditemukan.
           content:
@@ -730,6 +736,11 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "409":
           description: Hostname dan environment sudah terdaftar.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi field gagal.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
@@ -1259,7 +1270,11 @@ components:
         proxy_type: { type: string, enum: [none, nginx, apache2, haproxy, cloudflare, other] }
         criticality: { type: string, enum: [low, medium, high, critical] }
         tags: { type: array, maxItems: 20, items: { type: string, maxLength: 40 } }
-        notes: { type: string, maxLength: 2000, nullable: true }
+        notes:
+          type: string
+          maxLength: 2000
+          nullable: true
+          description: Omit untuk mempertahankan catatan lama; kirim `null` atau string kosong/spasi untuk menghapus catatan menjadi `null`.
     AssetEnvelope:
       allOf:
         - $ref: "#/components/schemas/SuccessEnvelope"
