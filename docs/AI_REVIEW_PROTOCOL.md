@@ -15,7 +15,7 @@ Dokumen ini adalah kesepakatan kerja antara:
    - **`[BLOCKER]`** — **Wajib revisi** (tiket → **`Revised`**): bug fungsional yang melanggar AC, celah keamanan kritis (SSRF, injection, kebocoran secret, auth/RBAC bypass, XSS, Zip-Slip/Bomb, Git hook RCE, `.env`/private key mentah), build/test gagal, atau skema DB/API rusak/tidak sinkron.
    - **`[FOLLOW-UP]`** — **Tidak memblokir tiket** (tetap **`APPROVED`**, dicatat untuk tiket terpisah bila perlu): upgrade dependency bawaan berskala besar, optimasi minor, edge case sangat jarang, ide perbaikan UX tambahan.
    - **`[NIT]`** — **Opsional / abaikan secara default**: preferensi penamaan, gaya komentar, atau mikro-refactor di luar linter.
-4. **Aturan Anti-Loop**: maksimal **2 putaran revisi (`Revised`)** per tiket. Jika masih ada perbedaan pendapat non-blocker setelah 2 putaran, **Owner memutuskan** dan proyek lanjut ke tiket berikutnya.
+4. **Aturan Anti-Loop**: maksimal **3 putaran revisi (`Revised`)** per tiket. Jika masih ada perbedaan pendapat non-blocker setelah 3 putaran, **Owner memutuskan** dan proyek lanjut ke tiket berikutnya.
 5. **Satu prompt ping-pong**:
    - Setiap AI Agent 1 memindah tiket ke **`Review`**, AI Agent 1 **wajib** memberikan 1 blok prompt siap copas untuk AI Agent 2.
    - Setiap AI Agent 2 selesai me-review, AI Agent 2 **wajib** membalas dengan Verdict + Temuan + **1 blok prompt balasan siap copas** untuk AI Agent 1.
