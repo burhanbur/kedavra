@@ -58,7 +58,7 @@ func run(logger *slog.Logger) error {
 		auditlog.NewService(auditlog.NewRepository(db)),
 		nil,
 		safeClient,
-		[]scan.ScannerCheck{scan.ReachabilityCheck{}},
+		scan.DefaultSafeChecks(),
 		scan.PolicyFromConfig(cfg),
 		logger,
 	)
