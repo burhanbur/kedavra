@@ -17,6 +17,26 @@ import (
 
 const systemAdminRoleCode = "system-admin"
 
+// SeedPermissions inserts or updates PermissionCatalog idempotently without modifying users.
+func SeedPermissions(ctx context.Context, db *gorm.DB) (int, error) {
+	var count int
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('bootstrap:permission-catalog'))").Error; err != nil {
+			return fmt.Errorf("lock permission seed: %w", err)
+		}
+		ids, err := upsertPermissions(tx)
+		if err != nil {
+			return err
+		}
+		count = len(ids)
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 type AdminInput struct {
 	Username string
 	Email    string

@@ -9,6 +9,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	httptransport "github.com/bmafazi/kedavra/apps/api/internal/http"
 	httpmiddleware "github.com/bmafazi/kedavra/apps/api/internal/http/middleware"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
@@ -62,6 +63,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	authHandler := auth.NewHandler(authService, validator)
 	userHandler := user.NewHandler(user.NewService(userRepository, sessionRegistry, rbacRepository), validator)
 	rbacHandler := rbac.NewHandler(rbac.NewService(rbacRepository), validator)
+	auditLogHandler := auditlog.NewHandler(auditlog.NewService(auditlog.NewRepository(db)))
 	rateLimit := httpmiddleware.RateLimit(httpmiddleware.NewRedisRateLimitStore(redisClient), cfg.RateLimit)
 	authenticate := httpmiddleware.Authenticate(tokenManager, sessionRegistry, userRepository)
 	requirePermission := func(permissionCode string) fiber.Handler {
@@ -77,6 +79,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Auth:              authHandler,
 		User:              userHandler,
 		RBAC:              rbacHandler,
+		AuditLog:          auditLogHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,
