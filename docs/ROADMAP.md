@@ -2,7 +2,7 @@
 
 Setiap phase dipecah menjadi tiket kecil (*vertical slice*) agar mudah dikerjakan, di-test, dan di-review lewat PRIMA (Workspace `SPRIGAN` / Project `Kedavra`) + cross-review model kedua.
 
-> **Status saat ini:** Tahap setup & dokumentasi fondasi selesai (monorepo, GitHub remote, project PRIMA siap, DBML ERD & docs SOT lengkap). **Tiket belum dibuat** sampai seluruh setup dikonfirmasi OK.
+> **Status saat ini:** Seluruh **5 modul** dan **26 tiket (`KEDAVR-1` s/d `KEDAVR-26`)** sudah dibuat di PRIMA (Workspace `SPRIGAN` → Project `Kedavra`, seluruhnya di-assign ke Burhan Mafazi). Siap eksekusi mulai `[P1-01]`.
 
 ## Phase 1 — Foundation, Asset Registry & Ownership Verification
 1. **[P1-01] Branding & Alignment Monorepo Kedavra** — Rename sisa identitas `fiber-starter-kit`/`react-starter-kit` ke Kedavra, selaraskan `.env.example`, port/CORS (`api:8080`, `web:5173`), nama queue Asynq, dan verifikasi `make verify`.
