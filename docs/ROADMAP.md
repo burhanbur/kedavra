@@ -12,22 +12,24 @@ Setiap phase dipecah menjadi tiket kecil (*vertical slice*) agar mudah dikerjaka
 5. **[P1-05] Verifikasi Kepemilikan Domain (Backend + UI)** — Migrasi `asset_verifications`, generate & verifikasi token via `dns_txt`, `http_well_known`, dan `meta_tag` (menggunakan `safefetch`!), UI wizard verifikasi bahasa awam, serta test.
 
 ## Phase 2 — MVP Safe Web Scanner & Anti-Judol Detector
-1. **[P2-01] Dummy Vulnerable Lab Container (`lab/`)** — Target web dummy lokal terisolasi (header bolong, cookie tanpa flag, CORS wildcard, `.env` palsu, directory listing, halaman sisipan judol palsu, simulasi Googlebot cloaking) + profile compose `lab`.
+1. **[P2-01] Dummy Vulnerable Lab Container (`lab/`)** — Target web dummy lokal terisolasi (header bolong, cookie tanpa flag, CORS wildcard, `.env` palsu, directory listing, mixed content, `<script>` tanpa SRI, halaman debug/stack trace `A10`, halaman sisipan judol palsu, simulasi Googlebot cloaking) + profile compose `lab`.
 2. **[P2-02] Skema DB Scan, Findings, Baselines & Keyword Rules** — Migrasi `scan_runs`, `scan_checks`, `findings`, `finding_occurrences`, `page_baselines`, `keyword_rules` + seed rule judol/slot/togel/SEO spam default + repository layer.
 3. **[P2-03] Core Scan Engine & Asynq Worker** — Job queue scan async, status lifecycle (`queued` -> `running` -> `completed`/`failed`/`cancelled`), guard verifikasi domain, kalkulasi Health Score (0–100), deduplikasi findings & auto-resolve saat re-scan.
-4. **[P2-04] Safe Web Security Checks** — Implementasi checker TLS/SSL, Security Headers, Cookie Flags, CORS Policy, Exposed Sensitive Paths (dengan **evidence redaction**), dan Directory Listing + integration test terhadap `lab/`.
+4. **[P2-04] Safe Web Security Checks (OWASP A01/A02/A04/A07/A08/A10)** — Implementasi checker TLS/SSL (versi/cipher/expiry), Mixed Content, Security Headers, Cookie Flags, CORS Policy, Exposed Sensitive Paths (dengan **evidence redaction**), Directory Listing, **SRI Integrity Check (`A08`)**, dan **Verbose Error / Debug Leak Check (`A10`)** + integration test terhadap `lab/`.
 5. **[P2-05] Anti-Judol, Cloaking, Redirect & Baseline Diff Checks** — Detektor keyword berbobot, hidden link/iframe/CSS, redirect chain mencurigakan, perbandingan browser vs Googlebot (*cloaking*), serta baseline snapshot & diff checker + test terhadap `lab/`.
 6. **[P2-06] Remediation Playbook Bahasa Awam & Findings API** — Konten panduan perbaikan bahasa Indonesia untuk setiap rule, API list/detail/update status findings + re-scan + approval baseline + CRUD keyword rules.
 7. **[P2-07] Dashboard Kedavra, Scan UI & Detail Temuan Awam (Frontend)** — Ringkasan kesehatan per website, tombol mulai scan + live progress polling, tabel & detail temuan ramah awam (Apa yang salah / Kenapa bahaya / Cara benerin), UI baseline & keyword rules, plus E2E Playwright.
 
-## Phase 2.5 (Opsional) — Local AI Co-Pilot (Ollama / Qwen4 35B)
-1. **[P2-08] Integrasi Ollama Client & Tabel `ai_analyses`** — Migrasi `ai_analyses`, client `internal/platform/ai` (config env `OLLAMA_BASE_URL`, `AI_ENABLED`, structured JSON output, prompt-injection delimiter, input sanitizer/redactor), worker Asynq concurrency terbatas (1–2), fitur *second-opinion* anti-judol & *finding explainer* bahasa awam, fallback aman bila offline + unit test mock.
+## Phase 2.5 — Guided OWASP Top 10:2025 Checklist & Local AI Co-Pilot (Opsional)
+1. **[P2-08] Integrasi Ollama Client & Tabel `ai_analyses` (Opsional)** — Migrasi `ai_analyses`, client `internal/platform/ai` (config env `OLLAMA_BASE_URL`, `AI_ENABLED`, structured JSON output, prompt-injection delimiter, input sanitizer/redactor), worker Asynq concurrency terbatas (1–2), fitur *second-opinion* anti-judol & *finding explainer* bahasa awam, fallback aman bila offline + unit test mock.
+2. **[P2-09] Guided OWASP Top 10:2025 Checklist (Backend + UI)** — Migrasi `checklist_templates`, `assessments`, `assessment_items` + seed 17 item checklist bahasa awam dari `docs/OWASP_MAPPING.md`, API evaluasi & promosi item gagal ke `findings` (`source = 'manual'`), UI wizard checklist terpandu & indikator cakupan 10/10 OWASP + test.
 
 ## Phase 3 — Deep Pentest Integration, Collaboration & Reporting
 1. **[P3-01] Tech Stack Fingerprinting** — Deteksi server, framework, CMS, versi & simpan di `asset_technologies`.
 2. **[P3-02] Integrasi Nuclei Terisolasi** — Worker wrapper tanpa shell string (`exec.CommandContext`) + template terkurasi untuk profil `standard`/`active` (wajib approval).
 3. **[P3-03] Komentar & Upload Bukti Temuan** — `finding_comments` & `finding_evidences` dengan validasi MIME/size.
-4. **[P3-04] Generator Laporan Keamanan (Markdown/HTML/PDF)** — Export laporan eksekutif & teknis + opsi *executive summary* AI Ollama + simpan artifact.
+4. **[P3-04] Generator Laporan Keamanan (Markdown/HTML/PDF)** — Export laporan eksekutif & teknis, **matriks cakupan OWASP Top 10:2025** (`Automated` / `Manual Verified` / `Not Checked`), + opsi *executive summary* AI Ollama + simpan artifact.
+5. **[P3-05] Supply Chain Lockfile Audit (`A03:2025`)** — Migrasi `dependency_scans`, unggah & parse manifest aman (`package-lock.json`, `composer.lock`, `go.sum`, `requirements.txt`), query kerentanan via OSV API tanpa menyimpan source code + UI hasil audit.
 
 ## Phase 4 — Scheduled Monitoring & Alerting
 1. **[P4-01] Scan Scheduler (Cron per Asset)** — `scan_schedules` + dispatcher periodik ke Asynq.

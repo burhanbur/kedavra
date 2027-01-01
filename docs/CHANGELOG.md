@@ -2,7 +2,12 @@
 
 Dokumen hidup untuk mencatat setiap perubahan arah, ide baru, keputusan arsitektur, dan pembaruan setup agar `docs/` selalu menjadi **Single Source of Truth**.
 
-## 2027-01-01 — Setup Awal, DBML ERD & Integrasi Opsional Ollama
+## 2027-01-01 — Setup Awal, DBML ERD, Ollama & OWASP Top 10:2025
+- **Cakupan Penuh OWASP Top 10:2025**: Ditambahkan `docs/OWASP_MAPPING.md` & `docs/adr/0005-owasp-top-10-2025-coverage.md`.
+  - Cek otomatis Phase 2 diperluas dengan `mixed_content` & TLS version/cipher (`A04:2025`), `sri_integrity` (`A08:2025`), dan `verbose_errors` / debug leak (`A10:2025`).
+  - Phase 2.5 ditambah `[P2-09]` **Guided OWASP Top 10:2025 Checklist** (`checklist_templates`, `assessments`, `assessment_items`) dengan promosi item gagal ke `findings` (`source = 'manual'`).
+  - Phase 3 ditambah `[P3-05]` **Supply Chain Lockfile Audit** (`dependency_scans`) berbasis manifest untuk `A03:2025` dan matriks cakupan 10/10 di laporan.
+  - `docs/schema.dbml` diperluas (`finding_source`, kategori OWASP 2025 di `finding_category`, 4 tabel baru, 11 ref baru).
 - **Monorepo**: Disalin dari `fiber-starter-kit` (`apps/api`) dan `react-starter-kit` (`apps/web`) ke `/home/bmafazi/code/personal/kedavra` dengan histori git bersih; module Go di-rename ke `github.com/bmafazi/kedavra/apps/api` (commit `6e34b2e`).
 - **GitHub Remote**: Dihubungkan ke `https://github.com/burhanbur/kedavra.git` (`origin`).
 - **PRIMA Project**: Workspace pribadi **`SPRIGAN`** (`id: 7`) dan project **`Kedavra`** (`id: 29`, key `KEDAVR`) terverifikasi. Tiket sengaja **belum dibuat** sampai seluruh setup disetujui.

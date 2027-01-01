@@ -1,6 +1,6 @@
 # PRD — Kedavra
 
-**Versi:** 0.2 (Pre-development Setup)  
+**Versi:** 0.3 (OWASP Top 10:2025 Complete Scope)  
 **Nama Produk:** Kedavra  
 **Repository:** `https://github.com/burhanbur/kedavra.git`  
 **PRIMA:** Workspace `SPRIGAN` (`id: 7`) → Project `Kedavra` (`id: 29`, key `KEDAVR`)  
@@ -20,7 +20,7 @@ Di sisi lain, mayoritas tool pentest menghasilkan output teknis yang sulit dipah
 
 Membangun platform keamanan web terpadu yang:
 1. **Aman digunakan & terotorisasi** — mewajibkan verifikasi kepemilikan domain sebelum scan, lengkap dengan guardrail anti-SSRF dan profil scan bertingkat.
-2. **Relevan dengan ancaman nyata** — menggabungkan audit keamanan web/API (pentest dasar–lanjut) dan deteksi dini judol/defacement dalam satu tempat.
+2. **Mencakup OWASP Top 10:2025 + ancaman nyata Indonesia** — menggabungkan audit otomatis, **Guided OWASP Top 10:2025 Checklist** (untuk area yang tidak bisa diotomasi penuh), dan deteksi dini judol/defacement (lihat `docs/OWASP_MAPPING.md`).
 3. **Ramah untuk user awam** — menyajikan skor kesehatan 0–100, penjelasan bahasa Indonesia sederhana (*Apa yang salah? Kenapa bahaya?*), serta panduan perbaikan langkah demi langkah.
 4. **Menjaga privasi data internal** — opsional diperkaya dengan **AI lokal (Ollama — Qwen4 35B)** sehingga data hasil scan tidak pernah keluar ke cloud AI pihak ketiga.
 5. **Siap dipakai tim IT kantor** — mendukung RBAC, riwayat scan, deduplikasi temuan, re-scan verifikasi, laporan PDF/Markdown, dan monitoring terjadwal.
@@ -48,12 +48,14 @@ Membangun platform keamanan web terpadu yang:
 - Antrean scan asinkron menggunakan **Asynq worker** + polling/progres real-time di UI.
 - **Dummy Vulnerable Lab** (`lab/`) di Docker lokal untuk integration & E2E test aman.
 - Modul **Safe / Passive Web Audit**:
-  - TLS/HTTPS & masa berlaku sertifikat.
-  - Security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`).
-  - Cookie flags (`Secure`, `HttpOnly`, `SameSite`).
-  - Konfigurasi CORS (mis. wildcard dengan credentials / reflection origin).
-  - Exposed sensitive files & paths (`.env`, `.git/HEAD`, `phpinfo.php`, backup umum, `robots.txt` anomali) dengan **evidence redaction**.
-  - Directory listing detection.
+  - TLS/HTTPS, masa berlaku sertifikat, versi TLS & cipher lemah (`A04:2025`), serta deteksi **mixed content** (`A04:2025`).
+  - Security headers (`CSP`, `HSTS`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) (`A02:2025`).
+  - Cookie flags (`Secure`, `HttpOnly`, `SameSite`) (`A04`/`A07:2025`).
+  - Konfigurasi CORS (wildcard dengan credentials / reflection origin) (`A01:2025`).
+  - Exposed sensitive files & paths (`.env`, `.git/HEAD`, `phpinfo.php`, backup umum, `robots.txt` anomali) dengan **evidence redaction** (`A01`/`A02:2025`).
+  - Directory listing detection (`A02:2025`).
+  - **Subresource Integrity (SRI)** check pada `<script>`/`<link>` eksternal (`A08:2025`).
+  - **Verbose Error & Debug Leak** check (`APP_DEBUG=true`, Laravel Whoops/Ignition, PHP warning, traceback, stack trace SQL/framework) (`A10:2025`).
 - Modul **Anti-Judol & Defacement Detector**:
   - Deteksi keyword judol/slot/SEO spam berbasis kamus berbobot (`keyword_rules`) agar false positive rendah.
   - Deteksi hidden link/iframe/CSS disembunyikan (`display:none`, `opacity:0`, off-screen) yang mengarah ke domain eksternal mencurigakan.
@@ -62,17 +64,21 @@ Membangun platform keamanan web terpadu yang:
   - **Page Baseline & Diff**: simpan snapshot hash/judul/daftar domain eksternal yang disetujui, lalu tandai perubahan tak wajar.
 - **Remediation Playbook Bahasa Awam** + kalkulasi **Health Score (0–100)** + deduplikasi `findings` + fitur **Re-scan Verifikasi**.
 
-### Phase 2.5 (Opsional) — Local AI Co-Pilot (Ollama / Qwen4 35B)
+### Phase 2.5 — Guided OWASP Top 10:2025 Checklist & Local AI Co-Pilot (Opsional)
+- **Guided OWASP Top 10:2025 Checklist**: kuesioner penilaian manual bahasa awam untuk kategori yang tidak bisa dipastikan black-box otomatis (`A01` IDOR/akses kontrol, `A06` Insecure Design, `A07` MFA/lockout, `A09` logging/alerting target, `A10` fail-closed backend). Item gagal bisa langsung dipromosikan ke `findings` (`source = 'manual'`).
+
+#### Opsional: Local AI Co-Pilot (Ollama / Qwen4 35B)
 - Integrasi opsional ke server Ollama lokal (`AI_ENABLED=false` default / graceful fallback bila offline).
 - **Second-Opinion Anti-Judol & Cloaking**: klasifikasi konteks untuk kasus skor abu-abu (mis. artikel berita tentang judol vs halaman spam judol ter-obfuscate `sl0t`/`g4c0r`).
 - **AI Finding Explainer**: menerjemahkan temuan teknis ke bahasa awam + saran config spesifik stack target.
 - Semua pemanggilan AI dijalankan asinkron via Asynq worker dengan output terstruktur JSON dan tersimpan di tabel `ai_analyses`.
 
 ### Phase 3 — Deep Pentest Integration, Collaboration & Reporting
-- Tech stack fingerprinting (server, framework, CMS, versi terdeteksi) & referensi risiko versi usang.
+- Tech stack fingerprinting (server, framework, CMS, versi terdeteksi) & referensi risiko versi usang (`A03:2025`).
+- **Supply Chain Lockfile Audit (`A03:2025`)**: unggah manifest (`package-lock.json`, `composer.lock`, `go.sum`, `requirements.txt`) untuk cek CVE via OSV database tanpa menyimpan source code.
 - Integrasi **Nuclei** terisolasi (tanpa shell string, template terkurasi) untuk mode `standard`/`active` pada target `staging`/`lab` atau dengan approval tertulis.
 - Kolaborasi temuan: komentar, upload bukti PoC/screenshot (validasi MIME/ukuran, storage lokal/S3).
-- Export laporan keamanan dalam format **Markdown, HTML, dan PDF** (ringkasan eksekutif untuk pimpinan + opsi ringkasan AI Ollama + detail teknis untuk dev).
+- Export laporan keamanan dalam format **Markdown, HTML, dan PDF** (ringkasan eksekutif untuk pimpinan, **matriks cakupan 10/10 OWASP Top 10:2025** yang jujur membedakan `Automated` vs `Manual Verified` vs `Not Checked`, opsi ringkasan AI Ollama, serta detail teknis untuk dev).
 - (Opsional lanjutan) Q&A perbaikan per temuan menggunakan Ollama lokal.
 
 ### Phase 4 — Scheduled Monitoring & Alerting

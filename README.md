@@ -19,6 +19,7 @@ kedavra/
 │   └── web/                 # Frontend React + TypeScript + Vite + Tailwind v4 + shadcn/ui
 ├── docs/
 │   ├── PRD.md               # Product Requirements Document
+│   ├── OWASP_MAPPING.md     # Matriks cakupan OWASP Top 10:2025 & Anti-Judol
 │   ├── schema.dbml          # ERD kanonis kompatibel dbdiagram.io (DBML PostgreSQL)
 │   ├── ERD.md               # Panduan ERD & daftar constraint PostgreSQL tambahan
 │   ├── ROADMAP.md           # Roadmap bertahap & rencana tiket PRIMA

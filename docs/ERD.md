@@ -23,8 +23,8 @@ Mengikuti konvensi starter kit (`apps/api/migrations/00001_create_users_and_rbac
 | `auth_rbac` | `users`, `roles`, `permissions`, `user_roles`, `role_permissions` | Sudah ada di migrasi `00001_create_users_and_rbac.sql`. |
 | `phase_1_foundation` | `assets`, `asset_verifications`, `audit_logs` | Registry website target, verifikasi kepemilikan domain, jejak audit. |
 | `phase_2_scanner_antijudol` | `scan_runs`, `scan_checks`, `findings`, `finding_occurrences`, `page_baselines`, `keyword_rules` | Engine scan async, deduplikasi temuan, snapshot baseline, kamus judol berbobot. |
-| `phase_2_5_optional_ai` | `ai_analyses` | Riwayat analisis opsional AI lokal (Ollama / Qwen4 35B) sebagai co-pilot. |
-| `phase_3_pentest_reporting` | `asset_technologies`, `finding_comments`, `finding_evidences`, `reports` | Tech fingerprinting, kolaborasi temuan, bukti PoC, laporan ekspor. |
+| `phase_2_5_ai_and_owasp` | `ai_analyses`, `checklist_templates`, `assessments`, `assessment_items` | Analisis opsional AI lokal (Ollama) & Guided OWASP Top 10:2025 Checklist. |
+| `phase_3_pentest_reporting` | `asset_technologies`, `dependency_scans`, `finding_comments`, `finding_evidences`, `reports` | Tech fingerprinting, audit lockfile `A03:2025`, kolaborasi temuan, bukti PoC, laporan ekspor. |
 | `phase_4_monitoring_alerts` | `scan_schedules`, `notification_channels`, `notification_deliveries` | Jadwal scan berkala & notifikasi terenkripsi. |
 
 ## Constraint Khusus di Migrasi PostgreSQL (Di Luar DBML Dasar)
@@ -45,14 +45,17 @@ DBML tidak menampilkan predikat `WHERE` pada partial index dan ekspresi `CHECK`.
 
 1. **Deduplikasi `findings`**: Unique constraint `(asset_id, fingerprint)`. Saat scan ulang menemukan isu sama, `last_seen_at` dan `occurrence_count` di-update serta baris baru ditambahkan ke `finding_occurrences`. Saat isu hilang pada scan lengkap, status otomatis berpindah ke `resolved`.
 2. **Token verifikasi**: `asset_verifications.token_hash` menyimpan hash SHA-256 token verifikasi; jangan menyimpan token mentah jangka panjang.
-3. **AI bersifat assistive**: `ai_analyses` terpisah dari `findings` sehingga keputusan utama & status `findings` tetap deterministik (AI hanya memberi saran/anotasi, tidak pernah mengubah status otomatis).
-4. **Katalog Permission RBAC Kedavra**:
+3. **Sumber temuan transparan**: kolom `findings.source` membedakan temuan `automated` (scanner) vs `manual` (promosi item `fail` dari `assessment_items` Guided OWASP Top 10:2025 Checklist).
+4. **AI bersifat assistive**: `ai_analyses` terpisah dari `findings` sehingga keputusan utama & status `findings` tetap deterministik (AI hanya memberi saran/anotasi, tidak pernah mengubah status otomatis).
+5. **Katalog Permission RBAC Kedavra**:
    - `assets.read`, `assets.create`, `assets.update`, `assets.delete`, `assets.verify`, `assets.approve_active`
    - `scans.read`, `scans.create`, `scans.cancel`
    - `findings.read`, `findings.update`, `findings.comment`
    - `rules.read`, `rules.manage`
    - `baselines.read`, `baselines.manage`
    - `ai.read`, `ai.analyze`
+   - `assessments.read`, `assessments.manage`
+   - `dependencies.scan`
    - `reports.read`, `reports.generate`
    - `schedules.read`, `schedules.manage`
    - `notifications.read`, `notifications.manage`

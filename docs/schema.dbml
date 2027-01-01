@@ -72,10 +72,15 @@ Enum scan_check_status {
 }
 
 Enum finding_category {
+  access_control
   config
+  supply_chain
   tls
   headers
   exposure
+  auth
+  integrity
+  error_handling
   judol
   cloaking
   redirect
@@ -126,6 +131,38 @@ Enum ai_analysis_status {
   completed
   failed
   skipped
+}
+
+Enum finding_source {
+  automated
+  manual
+}
+
+Enum assessment_status {
+  draft
+  in_progress
+  completed
+}
+
+Enum owasp_check_status {
+  not_started
+  pass
+  fail
+  not_applicable
+}
+
+Enum dependency_ecosystem {
+  npm
+  composer
+  go
+  pip
+}
+
+Enum dependency_scan_status {
+  queued
+  running
+  completed
+  failed
 }
 
 Enum report_format {
@@ -355,6 +392,7 @@ Table findings {
   category finding_category [not null]
   severity severity_level [not null]
   status finding_status [not null, default: 'open']
+  source finding_source [not null, default: 'automated', note: 'automated dari scanner atau manual dari Guided OWASP Checklist']
   title varchar(255) [not null]
   summary_plain text [not null, note: 'Penjelasan bahasa awam: apa yang ditemukan']
   impact_plain text [not null, note: 'Penjelasan bahasa awam: kenapa berbahaya']
@@ -470,6 +508,66 @@ Table ai_analyses {
   '''
 }
 
+// Phase 2.5 — Guided OWASP Top 10:2025 Assessment Checklist
+Table checklist_templates {
+  id uuid [pk]
+  framework varchar(40) [not null, default: 'owasp-2025']
+  item_code varchar(30) [not null, note: 'mis. A01-01, A06-01, A10-01']
+  owasp_category varchar(30) [not null, note: 'mis. A01:2025']
+  title varchar(255) [not null]
+  question_plain text [not null, note: 'Pertanyaan verifikasi bahasa awam']
+  how_to_verify text [not null, note: 'Panduan langkah pengecekan manual']
+  remediation_hint text [not null]
+  default_severity severity_level [not null, default: 'medium']
+  sort_order integer [not null, default: 0]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (framework, item_code) [unique, name: 'checklist_templates_fw_code_uk']
+    (framework, is_active, sort_order) [name: 'checklist_templates_fw_order_idx']
+  }
+}
+
+Table assessments {
+  id uuid [pk]
+  asset_id uuid [not null]
+  scan_run_id uuid [note: 'Opsional: dikaitkan dengan hasil scan otomatis']
+  framework varchar(40) [not null, default: 'owasp-2025']
+  status assessment_status [not null, default: 'draft']
+  summary_notes text
+  created_by uuid
+  completed_by uuid
+  completed_at timestamptz
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, created_at) [name: 'assessments_asset_created_idx']
+    (status) [name: 'assessments_status_idx']
+  }
+}
+
+Table assessment_items {
+  id uuid [pk]
+  assessment_id uuid [not null]
+  template_id uuid [not null]
+  status owasp_check_status [not null, default: 'not_started']
+  notes text
+  evidence_url varchar(512)
+  linked_finding_id uuid [note: 'Terisi jika item fail dipromosikan ke findings (source=manual)']
+  checked_by uuid
+  checked_at timestamptz
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (assessment_id, template_id) [unique, name: 'assessment_items_unique_uk']
+    (status) [name: 'assessment_items_status_idx']
+  }
+}
+
 // Phase 3 — Deep Pentest, Collaboration & Reporting
 Table asset_technologies {
   id uuid [pk]
@@ -484,6 +582,28 @@ Table asset_technologies {
   indexes {
     (asset_id, name, version) [unique, name: 'asset_technologies_unique_idx']
   }
+}
+
+Table dependency_scans {
+  id uuid [pk]
+  asset_id uuid [not null]
+  ecosystem dependency_ecosystem [not null]
+  manifest_name varchar(120) [not null, note: 'package-lock.json, composer.lock, go.sum, requirements.txt']
+  manifest_hash varchar(64) [not null, note: 'SHA-256 manifest; source code tidak pernah disimpan']
+  status dependency_scan_status [not null, default: 'queued']
+  total_packages integer [not null, default: 0]
+  vulnerable_count integer [not null, default: 0]
+  error_message text
+  uploaded_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  finished_at timestamptz
+
+  indexes {
+    (asset_id, created_at) [name: 'dependency_scans_asset_created_idx']
+    (status) [name: 'dependency_scans_status_idx']
+  }
+
+  Note: 'Audit supply chain A03:2025 dari file lock manifest (tanpa upload/eksekusi source code).'
 }
 
 Table finding_comments {
@@ -619,7 +739,18 @@ Ref: ai_analyses.scan_run_id > scan_runs.id [delete: cascade]
 Ref: ai_analyses.report_id > reports.id [delete: cascade]
 Ref: ai_analyses.requested_by > users.id [delete: set null]
 
+Ref: assessments.asset_id > assets.id [delete: cascade]
+Ref: assessments.scan_run_id > scan_runs.id [delete: set null]
+Ref: assessments.created_by > users.id [delete: set null]
+Ref: assessments.completed_by > users.id [delete: set null]
+Ref: assessment_items.assessment_id > assessments.id [delete: cascade]
+Ref: assessment_items.template_id > checklist_templates.id [delete: restrict]
+Ref: assessment_items.linked_finding_id > findings.id [delete: set null]
+Ref: assessment_items.checked_by > users.id [delete: set null]
+
 Ref: asset_technologies.asset_id > assets.id [delete: cascade]
+Ref: dependency_scans.asset_id > assets.id [delete: cascade]
+Ref: dependency_scans.uploaded_by > users.id [delete: set null]
 Ref: finding_comments.finding_id > findings.id [delete: cascade]
 Ref: finding_comments.author_id > users.id [delete: set null]
 Ref: finding_evidences.finding_id > findings.id [delete: cascade]
@@ -658,12 +789,16 @@ TableGroup phase_2_scanner_antijudol {
   keyword_rules
 }
 
-TableGroup phase_2_5_optional_ai {
+TableGroup phase_2_5_ai_and_owasp {
   ai_analyses
+  checklist_templates
+  assessments
+  assessment_items
 }
 
 TableGroup phase_3_pentest_reporting {
   asset_technologies
+  dependency_scans
   finding_comments
   finding_evidences
   reports

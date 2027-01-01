@@ -18,6 +18,7 @@ Fokus utama:
 
 **Wajib:** setiap perubahan scope, ide baru, keputusan arsitektur, atau perubahan skema DB/API harus dicatat di `docs/` pada commit yang sama:
 - `docs/PRD.md` — kebutuhan & lingkup produk
+- `docs/OWASP_MAPPING.md` — matriks cakupan OWASP Top 10:2025 (automated vs manual checklist) & Anti-Judol
 - `docs/schema.dbml` — ERD kanonis (kompatibel `dbdiagram.io`) + `docs/ERD.md`
 - `docs/SECURITY_ARCHITECTURE.md` — threat model & guardrail keamanan
 - `docs/ROADMAP.md` — urutan phase & rencana tiket
@@ -41,7 +42,7 @@ Setiap perubahan pada scanner, HTTP fetcher, DNS, auth, RBAC, upload file, AI lo
 5. **AI & Prompt Injection Defense (Ollama)**: endpoint Ollama hanya dari env `OLLAMA_BASE_URL`; input dari web dianggap *untrusted*; wajib output JSON terstruktur & tervalidasi; AI **tidak boleh** punya tool-calling atau mengubah status `findings` otomatis; jika Ollama offline, scan tetap berhasil.
 6. **No shell injection**: bila memanggil tool eksternal (Phase 3), wajib `exec.CommandContext(ctx, binary, args...)` tanpa `sh -c`, argumen tervalidasi, dan timeout ketat.
 7. **No XSS di UI**: dilarang memakai `dangerouslySetInnerHTML` untuk hasil scan maupun output AI.
-8. **Bounded resources**: selalu terapkan timeout, rate limit per target, batas ukuran body HTTP (2 MB), dan concurrency rendah untuk job AI.
+8. **Bounded resources & safe file parsing**: selalu terapkan timeout, rate limit per target, batas ukuran body HTTP (2 MB), concurrency rendah untuk job AI, dan strict parser tanpa eksekusi kode pada upload lockfile (`A03:2025`).
 
 ## 5. Definition of Done (DoD)
 
