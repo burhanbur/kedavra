@@ -42,7 +42,7 @@ Setiap perubahan pada scanner, HTTP fetcher, DNS, auth, RBAC, upload file, AI lo
 5. **AI & Prompt Injection Defense (Ollama)**: endpoint Ollama hanya dari env `OLLAMA_BASE_URL`; input dari web dianggap *untrusted*; wajib output JSON terstruktur & tervalidasi; AI **tidak boleh** punya tool-calling atau mengubah status `findings` otomatis; jika Ollama offline, scan tetap berhasil.
 6. **No shell injection**: bila memanggil tool eksternal (Phase 3), wajib `exec.CommandContext(ctx, binary, args...)` tanpa `sh -c`, argumen tervalidasi, dan timeout ketat.
 7. **No XSS di UI**: dilarang memakai `dangerouslySetInnerHTML` untuk hasil scan maupun output AI.
-8. **Bounded resources & safe file parsing**: selalu terapkan timeout, rate limit per target, batas ukuran body HTTP (2 MB), concurrency rendah untuk job AI, dan strict parser tanpa eksekusi kode pada upload lockfile (`A03:2025`).
+8. **Bounded resources & safe file parsing**: selalu terapkan timeout, rate limit per target, batas ukuran body HTTP (2 MB), concurrency rendah untuk job AI, strict parser pada lockfile (`A03:2025`), tolak `.pem`/`.key`/`.pfx`/`.p12`/`.sql`/`.env` mentah, wajib client-side redaction untuk `.env` & log, proteksi Zip-Slip/symlink/Zip-Bomb pada `.zip`, dan untuk Git repo wajib `https://` + `ALLOWED_GIT_HOSTS` + `core.hooksPath=/dev/null` + hapus workspace setelah scan.
 
 ## 5. Definition of Done (DoD)
 

@@ -2,7 +2,12 @@
 
 Dokumen hidup untuk mencatat setiap perubahan arah, ide baru, keputusan arsitektur, dan pembaruan setup agar `docs/` selalu menjadi **Single Source of Truth**.
 
-## 2027-01-01 — Setup Awal, DBML ERD, Ollama & OWASP Top 10:2025
+## 2027-01-01 — Setup Awal, DBML ERD, Ollama, OWASP 2025 & White/Grey-Box Suite
+- **Mode Black-Box / Grey-Box / White-Box & Stack Kantor**: Ditambahkan `docs/adr/0006-testing-modes-and-whitebox-suite.md`.
+  - Preset stack pada `assets`: **Laravel**, **Go Fiber**, **React**, **WordPress**, **OJS**, **CodeIgniter 3**, **Express.js** + proxy **Nginx**, **Apache2**, **HAProxy**, **Cloudflare**.
+  - Kebijakan **Zero Raw Secret**: wajib client-side redaction untuk `.env` & log, tolak `.pem`/`.key`/`.pfx`/`.p12`/`.sql`, auto-purge log mentah & ZIP setelah analisis.
+  - **Dual Source Input** Phase 3: koneksi **Git repo read-only** (`asset_repositories`) **dan** **upload `.zip`** (`whitebox_artifacts` + `whitebox_scans`).
+  - Phase 2.5 ditambah `[P2-10]` **Grey-Box Auth Profiles** (`greybox_auth_profiles`).
 - **Cakupan Penuh OWASP Top 10:2025**: Ditambahkan `docs/OWASP_MAPPING.md` & `docs/adr/0005-owasp-top-10-2025-coverage.md`.
   - Cek otomatis Phase 2 diperluas dengan `mixed_content` & TLS version/cipher (`A04:2025`), `sri_integrity` (`A08:2025`), dan `verbose_errors` / debug leak (`A10:2025`).
   - Phase 2.5 ditambah `[P2-09]` **Guided OWASP Top 10:2025 Checklist** (`checklist_templates`, `assessments`, `assessment_items`) dengan promosi item gagal ke `findings` (`source = 'manual'`).

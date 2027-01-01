@@ -1,6 +1,6 @@
 # PRD — Kedavra
 
-**Versi:** 0.3 (OWASP Top 10:2025 Complete Scope)  
+**Versi:** 0.4 (Black/Grey/White-Box Modes & Office Stack Presets)  
 **Nama Produk:** Kedavra  
 **Repository:** `https://github.com/burhanbur/kedavra.git`  
 **PRIMA:** Workspace `SPRIGAN` (`id: 7`) → Project `Kedavra` (`id: 29`, key `KEDAVR`)  
@@ -39,12 +39,17 @@ Membangun platform keamanan web terpadu yang:
 ### Phase 1 — Foundation, Asset Registry & Ownership Verification
 - Monorepo `apps/api` (Go Fiber + Postgres + Redis/Asynq) & `apps/web` (React + Vite + Tailwind + shadcn/ui).
 - Autentikasi JWT + Redis session & RBAC (bawaan starter kit) + katalog permission Kedavra.
-- CRUD Asset (website/aplikasi target) lengkap dengan environment (`production`, `staging`, `development`, `lab`), criticality, dan tag.
+- CRUD Asset (website/aplikasi target) lengkap dengan environment (`production`, `staging`, `development`, `lab`), criticality, **`app_stack`** (`laravel`, `go_fiber`, `react`, `wordpress`, `ojs`, `codeigniter3`, `express`, `other`), **`proxy_type`** (`none`, `nginx`, `apache2`, `haproxy`, `cloudflare`, `other`), dan tag.
 - **Verifikasi kepemilikan domain** via DNS TXT record, file `/.well-known/kedavra-verify.txt`, atau HTML meta tag.
 - **Audit Log** untuk aksi sensitif (tambah/verifikasi asset, jalankan scan, ubah status temuan).
 - Hardening HTTP client dasar (**SSRF guard**, redirect validator, DNS pinning) + unit test lengkap.
 
-### Phase 2 — MVP Safe Web Scanner & Anti-Judol Detector
+### Mode Pengujian yang Didukung Kedavra
+- **Black-Box (Phase 2)** — murni dari luar seperti pengunjung anonim (tanpa login/config/source code).
+- **Grey-Box (Phase 2.5)** — memakai akun test terbatas/sementara (`greybox_auth_profiles`) untuk menguji area login dan `A01 Broken Access Control`.
+- **White-Box (Phase 3)** — dipandu **Stack Wizard** (config redacted, gateway/proxy, log anomaly, dependency lockfile, serta source code via **Git repo read-only** maupun **upload ZIP**).
+
+### Phase 2 — MVP Black-Box Safe Web Scanner & Anti-Judol Detector
 - Antrean scan asinkron menggunakan **Asynq worker** + polling/progres real-time di UI.
 - **Dummy Vulnerable Lab** (`lab/`) di Docker lokal untuk integration & E2E test aman.
 - Modul **Safe / Passive Web Audit**:
@@ -64,7 +69,8 @@ Membangun platform keamanan web terpadu yang:
   - **Page Baseline & Diff**: simpan snapshot hash/judul/daftar domain eksternal yang disetujui, lalu tandai perubahan tak wajar.
 - **Remediation Playbook Bahasa Awam** + kalkulasi **Health Score (0–100)** + deduplikasi `findings` + fitur **Re-scan Verifikasi**.
 
-### Phase 2.5 — Guided OWASP Top 10:2025 Checklist & Local AI Co-Pilot (Opsional)
+### Phase 2.5 — Grey-Box Auth, Guided OWASP Top 10:2025 Checklist, & Local AI Co-Pilot (Opsional)
+- **Grey-Box Auth Profiles**: simpan kredensial akun test non-admin sementara (Bearer token / cookie / custom header, terenkripsi AES-256-GCM + `expires_at`) untuk scan pasif/safe area login.
 - **Guided OWASP Top 10:2025 Checklist**: kuesioner penilaian manual bahasa awam untuk kategori yang tidak bisa dipastikan black-box otomatis (`A01` IDOR/akses kontrol, `A06` Insecure Design, `A07` MFA/lockout, `A09` logging/alerting target, `A10` fail-closed backend). Item gagal bisa langsung dipromosikan ke `findings` (`source = 'manual'`).
 
 #### Opsional: Local AI Co-Pilot (Ollama / Qwen4 35B)
@@ -73,9 +79,19 @@ Membangun platform keamanan web terpadu yang:
 - **AI Finding Explainer**: menerjemahkan temuan teknis ke bahasa awam + saran config spesifik stack target.
 - Semua pemanggilan AI dijalankan asinkron via Asynq worker dengan output terstruktur JSON dan tersimpan di tabel `ai_analyses`.
 
-### Phase 3 — Deep Pentest Integration, Collaboration & Reporting
+### Phase 3 — White-Box Suite, Deep Pentest Integration, Collaboration & Reporting
 - Tech stack fingerprinting (server, framework, CMS, versi terdeteksi) & referensi risiko versi usang (`A03:2025`).
-- **Supply Chain Lockfile Audit (`A03:2025`)**: unggah manifest (`package-lock.json`, `composer.lock`, `go.sum`, `requirements.txt`) untuk cek CVE via OSV database tanpa menyimpan source code.
+- **Supply Chain Lockfile Audit (`A03:2025`)**: unggah manifest (`composer.lock` untuk Laravel/WP/OJS/CI3, `package-lock.json` untuk React/Express, `go.sum` untuk Go Fiber, `requirements.txt`) untuk cek CVE via OSV database tanpa menyimpan source code.
+- **White-Box Safe Config & Gateway Auditor (Stack Wizard)**:
+  - Redacted `.env` checker dengan **client-side redaction di browser** (Laravel, CodeIgniter 3, Express, Go Fiber) — nilai rahasia tidak pernah dikirim ke server Kedavra.
+  - Audit config **Nginx / Apache2 / HAProxy** (cek `X-Forwarded-For`/`Proto`, `TrustedProxies`, TLS termination, `server_tokens`, `autoindex`, blokir `.env`/`.git`/`.sql`, security headers, timeout & body size limit).
+  - Preset khusus **WordPress, OJS, dan CodeIgniter 3** (fokus hardening upload folder, versi EOL/plugin berisiko, & pencegahan webshell/judol).
+- **White-Box Source Code SAST & Secret Scan (Dual Input)**:
+  - Mendukung **koneksi Git repo read-only** (`github`, `gitlab`, `gitea`, atau Git internal via allowlist `ALLOWED_GIT_HOSTS`) **dan** **upload file `.zip`** terproteksi (anti Zip-Slip/Zip-Bomb).
+  - Jalankan aturan SAST terkurasi (mis. Semgrep untuk Laravel/CI3/WordPress/OJS/Express/Go Fiber/React) + secret scan (melaporkan *file & baris*, bukan nilai secret) lalu hapus workspace segera.
+- **White-Box Log Anomaly & Webshell Hunting**:
+  - Unggah potongan **access log** (Nginx/Apache2/HAProxy) & **app log** (Laravel/CI3/Express) yang sudah di-redact di browser.
+  - Deteksi indikasi webshell (`/uploads/*.php`, `/images/*.php`), pola SQLi/traversal/RCE, brute-force login, lonjakan 404/500, & bot spammer (plus rangkuman bahasa awam opsional via Ollama Qwen4 35B). File log mentah otomatis di-purge setelah analisis.
 - Integrasi **Nuclei** terisolasi (tanpa shell string, template terkurasi) untuk mode `standard`/`active` pada target `staging`/`lab` atau dengan approval tertulis.
 - Kolaborasi temuan: komentar, upload bukti PoC/screenshot (validasi MIME/ukuran, storage lokal/S3).
 - Export laporan keamanan dalam format **Markdown, HTML, dan PDF** (ringkasan eksekutif untuk pimpinan, **matriks cakupan 10/10 OWASP Top 10:2025** yang jujur membedakan `Automated` vs `Manual Verified` vs `Not Checked`, opsi ringkasan AI Ollama, serta detail teknis untuk dev).
@@ -100,3 +116,4 @@ Membangun platform keamanan web terpadu yang:
 - Eksploitasi destruktif, brute-force password agresif, DDoS/load attack, atau pengambilan data nyata dari target.
 - Pemindaian terhadap domain pihak ketiga tanpa verifikasi kepemilikan.
 - Mengirim isi mentah website/secret kantor ke LLM cloud pihak ketiga.
+- Menyimpan `.env` mentah, private key (`.pem`/`.key`/`.pfx`), dump `.sql`, atau log mentah jangka panjang di server Kedavra.

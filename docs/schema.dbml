@@ -81,6 +81,8 @@ Enum finding_category {
   auth
   integrity
   error_handling
+  secret_leak
+  log_anomaly
   judol
   cloaking
   redirect
@@ -189,6 +191,64 @@ Enum delivery_status {
   failed
 }
 
+Enum assessment_mode {
+  black_box
+  grey_box
+  white_box
+}
+
+Enum app_stack {
+  laravel
+  go_fiber
+  react
+  wordpress
+  ojs
+  codeigniter3
+  express
+  other
+}
+
+Enum proxy_type {
+  none
+  nginx
+  apache2
+  haproxy
+  cloudflare
+  other
+}
+
+Enum greybox_auth_type {
+  bearer_token
+  cookie
+  custom_header
+}
+
+Enum git_provider {
+  github
+  gitlab
+  gitea
+  generic
+}
+
+Enum whitebox_input_type {
+  env_redacted
+  server_config
+  proxy_config
+  access_log
+  app_log
+  lockfile
+  source_zip
+  source_git
+}
+
+Enum whitebox_scan_status {
+  queued
+  running
+  completed
+  failed
+  purged
+}
+
 // Auth & RBAC (Existing — 00001_create_users_and_rbac.sql)
 Table users {
   id uuid [pk]
@@ -275,6 +335,8 @@ Table assets {
   base_url varchar(512) [not null]
   hostname varchar(255) [not null]
   environment asset_environment [not null, default: 'production']
+  app_stack app_stack [not null, default: 'other', note: 'Preset stack untuk wizard white-box & playbook perbaikan']
+  proxy_type proxy_type [not null, default: 'none', note: 'Reverse proxy / gateway di depan aplikasi']
   criticality criticality_level [not null, default: 'medium']
   verification_status verification_status [not null, default: 'unverified']
   verified_at timestamptz
@@ -344,6 +406,7 @@ Table scan_runs {
   id uuid [pk]
   asset_id uuid [not null]
   schedule_id uuid [note: 'Diisi pada Phase 4 saat scan dipicu jadwal']
+  mode assessment_mode [not null, default: 'black_box']
   profile scan_profile [not null, default: 'safe']
   status scan_run_status [not null, default: 'queued']
   target_url varchar(512) [not null]
@@ -393,6 +456,7 @@ Table findings {
   severity severity_level [not null]
   status finding_status [not null, default: 'open']
   source finding_source [not null, default: 'automated', note: 'automated dari scanner atau manual dari Guided OWASP Checklist']
+  detection_mode assessment_mode [not null, default: 'black_box', note: 'Mode pengujian tempat temuan terakhir terdeteksi']
   title varchar(255) [not null]
   summary_plain text [not null, note: 'Penjelasan bahasa awam: apa yang ditemukan']
   impact_plain text [not null, note: 'Penjelasan bahasa awam: kenapa berbahaya']
@@ -511,6 +575,7 @@ Table ai_analyses {
 // Phase 2.5 — Guided OWASP Top 10:2025 Assessment Checklist
 Table checklist_templates {
   id uuid [pk]
+  mode assessment_mode [not null, default: 'black_box']
   framework varchar(40) [not null, default: 'owasp-2025']
   item_code varchar(30) [not null, note: 'mis. A01-01, A06-01, A10-01']
   owasp_category varchar(30) [not null, note: 'mis. A01:2025']
@@ -568,6 +633,26 @@ Table assessment_items {
   }
 }
 
+Table greybox_auth_profiles {
+  id uuid [pk]
+  asset_id uuid [not null]
+  name varchar(120) [not null]
+  auth_type greybox_auth_type [not null]
+  secret_encrypted text [not null, note: 'AES-256-GCM; tidak pernah dikirim plaintext ke API/log']
+  role_label varchar(60) [not null, default: 'standard_user', note: 'Gunakan akun test non-admin']
+  is_active boolean [not null, default: true]
+  expires_at timestamptz [not null]
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, is_active) [name: 'greybox_auth_profiles_asset_active_idx']
+  }
+
+  Note: 'Hanya untuk akun test sementara pada mode grey_box (verifikasi A01/A07).'
+}
+
 // Phase 3 — Deep Pentest, Collaboration & Reporting
 Table asset_technologies {
   id uuid [pk]
@@ -587,6 +672,7 @@ Table asset_technologies {
 Table dependency_scans {
   id uuid [pk]
   asset_id uuid [not null]
+  artifact_id uuid [note: 'Opsional: referensi metadata upload lockfile']
   ecosystem dependency_ecosystem [not null]
   manifest_name varchar(120) [not null, note: 'package-lock.json, composer.lock, go.sum, requirements.txt']
   manifest_hash varchar(64) [not null, note: 'SHA-256 manifest; source code tidak pernah disimpan']
@@ -604,6 +690,71 @@ Table dependency_scans {
   }
 
   Note: 'Audit supply chain A03:2025 dari file lock manifest (tanpa upload/eksekusi source code).'
+}
+
+Table asset_repositories {
+  id uuid [pk]
+  asset_id uuid [not null]
+  provider git_provider [not null, default: 'github']
+  repo_url varchar(512) [not null, note: 'Wajib skema https://; host internal wajib ada di ALLOWED_GIT_HOSTS']
+  default_branch varchar(120) [not null, default: 'main']
+  token_encrypted text [note: 'AES-256-GCM read-only PAT (opsional untuk repo publik)']
+  is_active boolean [not null, default: true]
+  last_synced_at timestamptz
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, repo_url) [unique, name: 'asset_repositories_asset_url_uk']
+  }
+}
+
+Table whitebox_artifacts {
+  id uuid [pk]
+  asset_id uuid [not null]
+  repository_id uuid [note: 'Terisi bila input_type = source_git']
+  input_type whitebox_input_type [not null]
+  original_name varchar(255) [not null]
+  content_hash varchar(64) [not null, note: 'SHA-256 konten setelah redaction']
+  size_bytes bigint [not null]
+  is_client_redacted boolean [not null, default: false, note: 'Wajib true untuk env_redacted & log']
+  storage_key varchar(255) [note: 'NULL jika sudah di-purge setelah analisis']
+  expires_at timestamptz
+  purged_at timestamptz
+  uploaded_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, input_type, created_at) [name: 'whitebox_artifacts_asset_type_idx']
+    (purged_at, expires_at) [name: 'whitebox_artifacts_purge_idx']
+  }
+
+  Note: '''
+    Tolak keras file .pem, .key, .pfx, .p12, .sql, dan .env mentah.
+    CHECK: size_bytes >= 0. Log mentah & ZIP wajib di-purge otomatis setelah scan selesai.
+  '''
+}
+
+Table whitebox_scans {
+  id uuid [pk]
+  asset_id uuid [not null]
+  artifact_id uuid
+  repository_id uuid
+  commit_sha varchar(64) [note: 'SHA commit untuk source_git']
+  input_type whitebox_input_type [not null]
+  status whitebox_scan_status [not null, default: 'queued']
+  findings_count integer [not null, default: 0]
+  summary_json jsonb [not null, default: `'{}'::jsonb`]
+  error_message text
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  finished_at timestamptz
+
+  indexes {
+    (asset_id, created_at) [name: 'whitebox_scans_asset_created_idx']
+    (status, created_at) [name: 'whitebox_scans_status_created_idx']
+  }
 }
 
 Table finding_comments {
@@ -750,7 +901,21 @@ Ref: assessment_items.checked_by > users.id [delete: set null]
 
 Ref: asset_technologies.asset_id > assets.id [delete: cascade]
 Ref: dependency_scans.asset_id > assets.id [delete: cascade]
+Ref: greybox_auth_profiles.asset_id > assets.id [delete: cascade]
+Ref: greybox_auth_profiles.created_by > users.id [delete: set null]
+
+Ref: dependency_scans.artifact_id > whitebox_artifacts.id [delete: set null]
 Ref: dependency_scans.uploaded_by > users.id [delete: set null]
+
+Ref: asset_repositories.asset_id > assets.id [delete: cascade]
+Ref: asset_repositories.created_by > users.id [delete: set null]
+Ref: whitebox_artifacts.asset_id > assets.id [delete: cascade]
+Ref: whitebox_artifacts.repository_id > asset_repositories.id [delete: set null]
+Ref: whitebox_artifacts.uploaded_by > users.id [delete: set null]
+Ref: whitebox_scans.asset_id > assets.id [delete: cascade]
+Ref: whitebox_scans.artifact_id > whitebox_artifacts.id [delete: set null]
+Ref: whitebox_scans.repository_id > asset_repositories.id [delete: set null]
+Ref: whitebox_scans.created_by > users.id [delete: set null]
 Ref: finding_comments.finding_id > findings.id [delete: cascade]
 Ref: finding_comments.author_id > users.id [delete: set null]
 Ref: finding_evidences.finding_id > findings.id [delete: cascade]
@@ -789,16 +954,20 @@ TableGroup phase_2_scanner_antijudol {
   keyword_rules
 }
 
-TableGroup phase_2_5_ai_and_owasp {
+TableGroup phase_2_5_ai_owasp_greybox {
   ai_analyses
   checklist_templates
   assessments
   assessment_items
+  greybox_auth_profiles
 }
 
-TableGroup phase_3_pentest_reporting {
+TableGroup phase_3_pentest_whitebox_reporting {
   asset_technologies
   dependency_scans
+  asset_repositories
+  whitebox_artifacts
+  whitebox_scans
   finding_comments
   finding_evidences
   reports

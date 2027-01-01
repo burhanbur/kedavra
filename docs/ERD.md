@@ -23,8 +23,8 @@ Mengikuti konvensi starter kit (`apps/api/migrations/00001_create_users_and_rbac
 | `auth_rbac` | `users`, `roles`, `permissions`, `user_roles`, `role_permissions` | Sudah ada di migrasi `00001_create_users_and_rbac.sql`. |
 | `phase_1_foundation` | `assets`, `asset_verifications`, `audit_logs` | Registry website target, verifikasi kepemilikan domain, jejak audit. |
 | `phase_2_scanner_antijudol` | `scan_runs`, `scan_checks`, `findings`, `finding_occurrences`, `page_baselines`, `keyword_rules` | Engine scan async, deduplikasi temuan, snapshot baseline, kamus judol berbobot. |
-| `phase_2_5_ai_and_owasp` | `ai_analyses`, `checklist_templates`, `assessments`, `assessment_items` | Analisis opsional AI lokal (Ollama) & Guided OWASP Top 10:2025 Checklist. |
-| `phase_3_pentest_reporting` | `asset_technologies`, `dependency_scans`, `finding_comments`, `finding_evidences`, `reports` | Tech fingerprinting, audit lockfile `A03:2025`, kolaborasi temuan, bukti PoC, laporan ekspor. |
+| `phase_2_5_ai_owasp_greybox` | `ai_analyses`, `checklist_templates`, `assessments`, `assessment_items`, `greybox_auth_profiles` | Analisis opsional AI lokal (Ollama), Guided OWASP Top 10:2025 Checklist, & profil auth sementara grey-box. |
+| `phase_3_pentest_whitebox_reporting` | `asset_technologies`, `dependency_scans`, `asset_repositories`, `whitebox_artifacts`, `whitebox_scans`, `finding_comments`, `finding_evidences`, `reports` | Tech fingerprinting, audit lockfile `A03:2025`, white-box Git/ZIP/config/log, kolaborasi, laporan ekspor. |
 | `phase_4_monitoring_alerts` | `scan_schedules`, `notification_channels`, `notification_deliveries` | Jadwal scan berkala & notifikasi terenkripsi. |
 
 ## Constraint Khusus di Migrasi PostgreSQL (Di Luar DBML Dasar)
@@ -39,6 +39,7 @@ DBML tidak menampilkan predikat `WHERE` pada partial index dan ekspresi `CHECK`.
 - **`keyword_rules`**: CHECK `weight BETWEEN 1 AND 100`.
 - **`ai_analyses`**: CHECK minimal satu target (`finding_id`, `scan_run_id`, atau `report_id`) tidak NULL; CHECK `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`.
 - **`finding_evidences`**: CHECK `size_bytes > 0`.
+- **`whitebox_artifacts`**: CHECK `size_bytes >= 0`.
 - **`scan_schedules`**: CHECK `profile IN ('passive', 'safe', 'standard')`.
 
 ## Catatan Desain Penting
@@ -56,6 +57,9 @@ DBML tidak menampilkan predikat `WHERE` pada partial index dan ekspresi `CHECK`.
    - `ai.read`, `ai.analyze`
    - `assessments.read`, `assessments.manage`
    - `dependencies.scan`
+   - `greybox.manage`
+   - `whitebox.read`, `whitebox.manage`
+   - `repositories.manage`
    - `reports.read`, `reports.generate`
    - `schedules.read`, `schedules.manage`
    - `notifications.read`, `notifications.manage`
