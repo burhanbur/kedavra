@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,10 +17,16 @@ import (
 
 type mapFetcher struct {
 	responses map[string]*safefetch.Response
+	errs      map[string]error
 	lastReq   *http.Request
 }
 
 func (m *mapFetcher) Get(_ context.Context, rawURL string) (*safefetch.Response, error) {
+	if m.errs != nil {
+		if err, ok := m.errs[rawURL]; ok {
+			return nil, err
+		}
+	}
 	if r, ok := m.responses[rawURL]; ok {
 		return r, nil
 	}
@@ -38,7 +46,10 @@ func TestTLSCertAndMixedContentChecks(t *testing.T) {
 			StatusCode: 200,
 			FinalURL:   "https://secure.example.test/",
 			Headers:    http.Header{},
-			Body:       []byte(`<html><head><link rel="stylesheet" href="http://assets.example.invalid/app.css?tok=secret"></head><body><img src="https://ok.example.invalid/a.png"></body></html>`),
+			Body: []byte(`<html><head>` +
+				`<link rel="stylesheet" href="http://u:SYNTHETIC_MC_USER@assets.example.invalid/SYNTHETIC_MC_PATH/app.css?tok=SYNTHETIC_MC_QUERY#SYNTHETIC_MC_FRAG">` +
+				`<script src="http://bad%ZZSYNTHETIC_MC_RAW/x.js"></script>` +
+				`</head><body><img src="https://ok.example.invalid/a.png"></body></html>`),
 			TLS: &tls.ConnectionState{
 				Version:          tls.VersionTLS11,
 				CipherSuite:      tls.TLS_RSA_WITH_RC4_128_SHA,
@@ -58,8 +69,24 @@ func TestTLSCertAndMixedContentChecks(t *testing.T) {
 	}
 
 	mcRes := MixedContentCheck{}.Run(context.Background(), in)
-	if len(mcRes.Findings) != 1 || strings.Contains(string(mcRes.Findings[0].EvidenceRedacted), "tok=secret") {
-		t.Fatalf("expected 1 redacted mixed content finding, got %+v", mcRes.Findings)
+	if len(mcRes.Findings) != 1 {
+		t.Fatalf("expected 1 redacted mixed content finding (unparseable URL dropped), got %+v", mcRes.Findings)
+	}
+	mcFinding := mcRes.Findings[0]
+	if mcFinding.AffectedURL == nil || *mcFinding.AffectedURL != "http://assets.example.invalid" {
+		t.Fatalf("expected origin-only AffectedURL, got %v", mcFinding.AffectedURL)
+	}
+	if mcFinding.Location != "link:http://assets.example.invalid" {
+		t.Fatalf("expected origin-only Location, got %q", mcFinding.Location)
+	}
+	combined := *mcFinding.AffectedURL + " " + mcFinding.Location + " " + string(mcFinding.EvidenceRedacted)
+	for _, needle := range []string{"SYNTHETIC_MC_USER", "SYNTHETIC_MC_PATH", "SYNTHETIC_MC_QUERY", "SYNTHETIC_MC_FRAG", "SYNTHETIC_MC_RAW", "resource_url"} {
+		if strings.Contains(combined, needle) {
+			t.Fatalf("mixed content finding leaked %q: %s", needle, combined)
+		}
+	}
+	if !strings.Contains(string(mcFinding.EvidenceRedacted), `"resource_origin":"http://assets.example.invalid"`) {
+		t.Fatalf("expected resource_origin in evidence, got %s", mcFinding.EvidenceRedacted)
 	}
 
 	// HTTP target flags TLS_NOT_HTTPS and skips mixed_content
@@ -138,14 +165,19 @@ func TestExposureRedactionAndContentChecks(t *testing.T) {
 		"https://exp.example.test/backup.zip": {
 			StatusCode: 200,
 			FinalURL:   "https://exp.example.test/backup.zip",
-			Headers:    http.Header{"Content-Type": []string{"application/zip"}},
+			Headers:    http.Header{"Content-Type": []string{"application/zip; name=SYNTHETIC_CT_SECRET; boundary=SYNTHETIC_CT_BOUNDARY"}},
 			Body:       []byte("PKdummy"),
 		},
 		"https://exp.example.test/": {
 			StatusCode: 500,
 			FinalURL:   "https://exp.example.test/",
 			Headers:    http.Header{"Content-Type": []string{"text/html"}},
-			Body:       []byte(`<html><head><title>Index of /</title><script src="https://cdn.example.invalid/a.js"></script><script src="https://cdn.example.invalid/b.js" integrity="sha384-abc"></script><script src="/local.js"></script></head><body>Fatal error: secret_internal_path.php on line 42</body></html>`),
+			Body: []byte(`<html><head><title>Index of /</title>` +
+				`<script src="https://u:SYNTHETIC_SRI_USER@cdn.example.invalid/SYNTHETIC_SRI_PATH/a.js?tok=SYNTHETIC_SRI_QUERY#SYNTHETIC_SRI_FRAG"></script>` +
+				`<script src="https://bad%ZZSYNTHETIC_SRI_RAW/x.js"></script>` +
+				`<script src="https://cdn.example.invalid/b.js" integrity="sha384-abc"></script>` +
+				`<script src="/local.js"></script>` +
+				`</head><body>Fatal error: secret_internal_path.php on line 42</body></html>`),
 		},
 	}}
 	in := CheckInput{
@@ -160,13 +192,19 @@ func TestExposureRedactionAndContentChecks(t *testing.T) {
 	}
 
 	expRes := ExposedPathsCheck{}.Run(context.Background(), in)
-	if len(expRes.Findings) != 4 {
-		t.Fatalf("expected 4 exposed path findings, got %+v", expRes.Findings)
+	if expRes.Status != CheckStatusFailed || len(expRes.Findings) != 4 {
+		t.Fatalf("expected failed status and 4 exposed path findings, got status=%s findings=%+v", expRes.Status, expRes.Findings)
 	}
 	for _, fd := range expRes.Findings {
 		ev := string(fd.EvidenceRedacted)
-		if strings.Contains(ev, "top-secret-password-value") || strings.Contains(ev, "secret-branch-name") || strings.Contains(ev, "PKdummy") {
-			t.Fatalf("raw secret/body leaked in %s evidence: %s", fd.RuleCode, ev)
+		if strings.Contains(ev, "top-secret-password-value") || strings.Contains(ev, "secret-branch-name") || strings.Contains(ev, "PKdummy") ||
+			strings.Contains(ev, "SYNTHETIC_CT_SECRET") || strings.Contains(ev, "SYNTHETIC_CT_BOUNDARY") {
+			t.Fatalf("raw secret/body/content-type leaked in %s evidence: %s", fd.RuleCode, ev)
+		}
+		if fd.RuleCode == "EXPOSED_BACKUP_FILE" {
+			if strings.Contains(ev, `"content_type":`) || !strings.Contains(ev, `"content_type_kind":"archive"`) {
+				t.Fatalf("expected safe content_type_kind=archive without raw content_type, got %s", ev)
+			}
 		}
 	}
 
@@ -176,12 +214,101 @@ func TestExposureRedactionAndContentChecks(t *testing.T) {
 	}
 
 	sriRes := SRIIntegrityCheck{}.Run(context.Background(), in)
-	if len(sriRes.Findings) != 1 || !strings.Contains(string(sriRes.Findings[0].EvidenceRedacted), "cdn.example.invalid/a.js") {
-		t.Fatalf("expected only external non-SRI script flagged, got %+v", sriRes.Findings)
+	if len(sriRes.Findings) != 1 {
+		t.Fatalf("expected only 1 external non-SRI script flagged (unparseable URL dropped), got %+v", sriRes.Findings)
+	}
+	sriFinding := sriRes.Findings[0]
+	if sriFinding.AffectedURL == nil || *sriFinding.AffectedURL != "https://cdn.example.invalid" {
+		t.Fatalf("expected origin-only AffectedURL, got %v", sriFinding.AffectedURL)
+	}
+	if sriFinding.Location != "script:https://cdn.example.invalid" {
+		t.Fatalf("expected origin-only Location, got %q", sriFinding.Location)
+	}
+	sriCombined := *sriFinding.AffectedURL + " " + sriFinding.Location + " " + string(sriFinding.EvidenceRedacted)
+	for _, needle := range []string{"SYNTHETIC_SRI_USER", "SYNTHETIC_SRI_PATH", "SYNTHETIC_SRI_QUERY", "SYNTHETIC_SRI_FRAG", "SYNTHETIC_SRI_RAW", "resource_url"} {
+		if strings.Contains(sriCombined, needle) {
+			t.Fatalf("SRI finding leaked %q: %s", needle, sriCombined)
+		}
+	}
+	if !strings.Contains(string(sriFinding.EvidenceRedacted), `"resource_origin":"https://cdn.example.invalid"`) {
+		t.Fatalf("expected resource_origin in SRI evidence, got %s", sriFinding.EvidenceRedacted)
 	}
 
 	errRes := VerboseErrorsCheck{}.Run(context.Background(), in)
 	if len(errRes.Findings) != 1 || strings.Contains(string(errRes.Findings[0].EvidenceRedacted), "secret_internal_path") {
 		t.Fatalf("expected redacted verbose error finding, got %+v", errRes.Findings)
+	}
+}
+
+func TestExposedPathsIncompleteCoverageReturnsErrorAndKeepsFindings(t *testing.T) {
+	f := &mapFetcher{
+		errs: map[string]error{
+			"https://partial.example.test/.env": errors.New("probe timeout"),
+		},
+		responses: map[string]*safefetch.Response{
+			"https://partial.example.test/.git/HEAD": {
+				StatusCode: 200,
+				FinalURL:   "https://partial.example.test/.git/HEAD",
+				Headers:    http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       []byte("ref: refs/heads/main\n"),
+			},
+		},
+	}
+	in := CheckInput{
+		Asset:   AssetTarget{ID: uuid.New(), BaseURL: "https://partial.example.test/", Hostname: "partial.example.test", Environment: "production"},
+		ScanRun: ScanRun{ID: uuid.New(), TargetURL: "https://partial.example.test/", Profile: ProfileSafe},
+		Client:  f,
+	}
+
+	res := ExposedPathsCheck{}.Run(context.Background(), in)
+	if res.Status != CheckStatusError {
+		t.Fatalf("expected error status on incomplete probe coverage, got %s (%s)", res.Status, res.Summary)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].RuleCode != "EXPOSED_GIT_HEAD" {
+		t.Fatalf("expected positive EXPOSED_GIT_HEAD finding preserved, got %+v", res.Findings)
+	}
+	var details map[string]any
+	if err := json.Unmarshal(res.Details, &details); err != nil {
+		t.Fatalf("unmarshal details: %v", err)
+	}
+	if details["incomplete"] != true || details["paths_checked"] != float64(4) || details["paths_total"] != float64(5) || details["exposed_count"] != float64(1) {
+		t.Fatalf("unexpected details on incomplete run: %+v", details)
+	}
+}
+
+func TestRedactResourceOriginAndClassifyBackupContentType(t *testing.T) {
+	originCases := []struct {
+		raw  string
+		want string
+	}{
+		{"https://user:SYNTHETIC@cdn.example.invalid:8443/path/a.js?k=SYNTHETIC#SYNTHETIC", "https://cdn.example.invalid:8443"},
+		{"HTTP://Assets.Example.Invalid/a.css", "http://assets.example.invalid"},
+		{"http://bad%ZZSYNTHETIC/a.js", ""},
+		{"http://", ""},
+		{"ftp://cdn.example.invalid/a.js", ""},
+		{"javascript:alert(1)", ""},
+	}
+	for _, tc := range originCases {
+		if got := redactResourceOrigin(tc.raw); got != tc.want {
+			t.Errorf("redactResourceOrigin(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	ctCases := []struct {
+		raw  string
+		want string
+	}{
+		{"application/zip; name=SYNTHETIC_CT_SECRET", "archive"},
+		{"application/x-tar", "archive"},
+		{"application/sql; charset=utf-8; note=SYNTHETIC_CT_SECRET", "sql"},
+		{"application/octet-stream; filename=SYNTHETIC_CT_SECRET", "binary"},
+		{"text/plain; token=SYNTHETIC_CT_SECRET", "other"},
+		{"not/a valid header; token=SYNTHETIC_CT_SECRET", "other"},
+		{"", "other"},
+	}
+	for _, tc := range ctCases {
+		if got := classifyBackupContentType(tc.raw); got != tc.want {
+			t.Errorf("classifyBackupContentType(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }

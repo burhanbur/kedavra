@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -148,22 +149,38 @@ func redactCookieName(rawSetCookie string) string {
 	return name
 }
 
-func redactURL(raw string) string {
+// redactResourceOrigin returns only "scheme://host[:port]" for valid HTTP(S) URLs,
+// discarding userinfo, paths, queries, and fragments. Unparseable or non-HTTP(S) URLs return "".
+func redactResourceOrigin(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		if len(raw) > 120 {
-			return raw[:120]
-		}
-		return raw
+	if err != nil || parsed.Host == "" {
+		return ""
 	}
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	out := parsed.String()
-	if len(out) > 256 {
-		return out[:256]
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
 	}
-	return out
+	return scheme + "://" + strings.ToLower(parsed.Host)
+}
+
+// classifyBackupContentType maps raw Content-Type headers to a closed safe category.
+func classifyBackupContentType(raw string) string {
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(raw))
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(raw, ";", 2)[0]))
+	} else {
+		mediaType = strings.ToLower(mediaType)
+	}
+	switch {
+	case mediaType == "application/zip" || mediaType == "application/x-zip-compressed" || mediaType == "application/gzip" || mediaType == "application/x-tar":
+		return "archive"
+	case mediaType == "application/sql" || mediaType == "text/x-sql":
+		return "sql"
+	case mediaType == "application/octet-stream":
+		return "binary"
+	default:
+		return "other"
+	}
 }
 
 func getAttr(n *html.Node, key string) (string, bool) {

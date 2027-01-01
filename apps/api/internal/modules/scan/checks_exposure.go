@@ -122,24 +122,29 @@ func (ExposedPathsCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 				CWEID:            strPtr("CWE-538"),
 				AffectedURL:      strPtr(probeURL),
 				Location:         path,
-				EvidenceRedacted: marshalJSON(map[string]any{"path": path, "status_code": resp.StatusCode, "size_bytes": len(resp.Body), "content_type": ct}),
+				EvidenceRedacted: marshalJSON(map[string]any{"path": path, "status_code": resp.StatusCode, "size_bytes": len(resp.Body), "content_type_kind": classifyBackupContentType(ct)}),
 			})
 		}
 	}
 
-	if checked == 0 {
-		return CheckResult{Status: CheckStatusError, Summary: "Gagal memeriksa path sensitif pada origin target.", Details: marshalJSON(map[string]any{})}
-	}
+	incomplete := checked < len(probes)
 	status := CheckStatusPassed
-	summary := fmt.Sprintf("Tidak ada file sensitif terbuka (%d path diperiksa).", checked)
-	if len(findings) > 0 {
+	summary := fmt.Sprintf("Tidak ada file sensitif terbuka (%d/%d path diperiksa).", checked, len(probes))
+	if incomplete {
+		status = CheckStatusError
+		if len(findings) > 0 {
+			summary = fmt.Sprintf("Pemeriksaan path sensitif tidak lengkap (%d/%d path diperiksa); %d temuan positif tetap dicatat.", checked, len(probes), len(findings))
+		} else {
+			summary = fmt.Sprintf("Pemeriksaan path sensitif tidak lengkap (%d/%d path diperiksa).", checked, len(probes))
+		}
+	} else if len(findings) > 0 {
 		status = CheckStatusFailed
 		summary = fmt.Sprintf("Ditemukan %d file sensitif yang terekspos.", len(findings))
 	}
 	return CheckResult{
 		Status:     status,
 		Summary:    summary,
-		Details:    marshalJSON(map[string]any{"paths_checked": checked, "exposed_count": len(findings)}),
+		Details:    marshalJSON(map[string]any{"paths_checked": checked, "paths_total": len(probes), "exposed_count": len(findings), "incomplete": incomplete}),
 		ResolvedIP: remoteIP,
 		Findings:   findings,
 	}

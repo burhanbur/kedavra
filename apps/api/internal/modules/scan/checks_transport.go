@@ -204,7 +204,10 @@ func (MixedContentCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 	}
 	findings := make([]FindingCandidate, 0, len(refs))
 	for _, ref := range refs {
-		safeURL := redactURL(ref.URL)
+		safeOrigin := redactResourceOrigin(ref.URL)
+		if safeOrigin == "" {
+			continue
+		}
 		findings = append(findings, FindingCandidate{
 			RuleCode:         "MIXED_CONTENT_RESOURCE",
 			Category:         "tls",
@@ -215,9 +218,9 @@ func (MixedContentCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 			RemediationSteps: "Ubah seluruh URL aset eksternal/internal menjadi https:// atau path relatif.",
 			OWASPCategory:    strPtr("A04:2025"),
 			CWEID:            strPtr("CWE-319"),
-			AffectedURL:      strPtr(safeURL),
-			Location:         ref.Tag + ":" + safeURL,
-			EvidenceRedacted: marshalJSON(map[string]any{"tag": ref.Tag, "resource_url": safeURL}),
+			AffectedURL:      strPtr(safeOrigin),
+			Location:         ref.Tag + ":" + safeOrigin,
+			EvidenceRedacted: marshalJSON(map[string]any{"tag": ref.Tag, "resource_origin": safeOrigin}),
 		})
 	}
 	return CheckResult{
@@ -262,12 +265,16 @@ func findMixedContentRefs(body []byte) []htmlRef {
 		if !strings.HasPrefix(strings.ToLower(trimmed), "http://") {
 			return
 		}
-		key := n.Data + "|" + redactURL(trimmed)
+		safeOrigin := redactResourceOrigin(trimmed)
+		if safeOrigin == "" {
+			return
+		}
+		key := n.Data + "|" + safeOrigin
 		if _, dup := seen[key]; dup {
 			return
 		}
 		seen[key] = struct{}{}
-		out = append(out, htmlRef{Tag: n.Data, URL: trimmed})
+		out = append(out, htmlRef{Tag: n.Data, URL: safeOrigin})
 	})
 	return out
 }

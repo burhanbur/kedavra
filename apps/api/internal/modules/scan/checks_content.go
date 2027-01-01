@@ -33,7 +33,10 @@ func (SRIIntegrityCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 	}
 	findings := make([]FindingCandidate, 0, len(missing))
 	for _, ref := range missing {
-		safeURL := redactURL(ref.URL)
+		safeOrigin := redactResourceOrigin(ref.URL)
+		if safeOrigin == "" {
+			continue
+		}
 		findings = append(findings, FindingCandidate{
 			RuleCode:         "MISSING_SRI_INTEGRITY",
 			Category:         "integrity",
@@ -44,9 +47,9 @@ func (SRIIntegrityCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 			RemediationSteps: "Tambahkan atribut integrity=\"sha384-...\" dan crossorigin=\"anonymous\", atau host library sendiri secara lokal.",
 			OWASPCategory:    strPtr("A08:2025"),
 			CWEID:            strPtr("CWE-353"),
-			AffectedURL:      strPtr(safeURL),
-			Location:         ref.Tag + ":" + safeURL,
-			EvidenceRedacted: marshalJSON(map[string]any{"tag": ref.Tag, "resource_url": safeURL}),
+			AffectedURL:      strPtr(safeOrigin),
+			Location:         ref.Tag + ":" + safeOrigin,
+			EvidenceRedacted: marshalJSON(map[string]any{"tag": ref.Tag, "resource_origin": safeOrigin}),
 		})
 	}
 	return CheckResult{
@@ -105,13 +108,16 @@ func findMissingSRIRefs(pageURL string, body []byte) []htmlRef {
 		if integrity, ok := getAttr(n, "integrity"); ok && strings.TrimSpace(integrity) != "" {
 			return
 		}
-		safe := redactURL(refParsed.String())
-		key := n.Data + "|" + safe
+		safeOrigin := redactResourceOrigin(refParsed.String())
+		if safeOrigin == "" {
+			return
+		}
+		key := n.Data + "|" + safeOrigin
 		if _, dup := seen[key]; dup {
 			return
 		}
 		seen[key] = struct{}{}
-		out = append(out, htmlRef{Tag: n.Data, URL: safe})
+		out = append(out, htmlRef{Tag: n.Data, URL: safeOrigin})
 	})
 	return out
 }
