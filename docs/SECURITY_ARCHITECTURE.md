@@ -1,6 +1,6 @@
 # Arsitektur Keamanan — Kedavra
 
-Kedavra adalah aplikasi scanner keamanan, sehingga Kedavra sendiri merupakan target bernilai tinggi dan berisiko menjadi vektor serangan (SSRF, Command Injection, DoS, atau kebocoran data hasil probe) jika tidak dirancang dengan hati-hati.
+Kedavra adalah aplikasi scanner keamanan, sehingga Kedavra sendiri merupakan target bernilai tinggi dan berisiko menjadi vektor serangan (SSRF, Command Injection, Prompt Injection, DoS, atau kebocoran data hasil probe) jika tidak dirancang dengan hati-hati.
 
 ## 1. Threat Model & Mitigasi
 
@@ -10,14 +10,16 @@ Kedavra adalah aplikasi scanner keamanan, sehingga Kedavra sendiri merupakan tar
 | **DNS Rebinding** | Domain berubah dari IP publik ke IP privat di antara validasi dan koneksi. | Validasi dilakukan langsung pada IP koneksi aktual di `Dialer.Control`, bukan lookup terpisah sebelum request. |
 | **Pemindaian tanpa izin** | Website pihak ketiga ter-scan tanpa hak atau website prod kantor terganggu. | Target wajib lolos verifikasi kepemilikan domain sebelum scan. Mode `active` diblokir untuk `production` kecuali ada flag approval eksplisit + audit log. |
 | **Command Injection (Phase 3)** | Eksekusi perintah liar di server worker lewat URL/parameter. | Larangan mutlak `sh -c` / string shell. Wajib `exec.CommandContext(ctx, fixedBinaryPath, validatedArgs...)` di container worker non-root yang terisolasi. |
-| **Kebocoran secret hasil probe** | Isi `.env`/credential target tersimpan mentah di database/log Kedavra. | Redaction pipeline sebelum menyimpan `evidence_redacted` dan sebelum logging. Hanya simpan status HTTP, panjang response, dan nama key env yang ter-redact (`KEY=[REDACTED]`). |
-| **Resource Exhaustion / Zip-bomb** | Worker hang atau OOM saat memindai halaman besar/lambat. | Timeout koneksi & total request, `io.LimitReader` (default 2 MB), batas concurrency Asynq, dan rate limit per target host. |
-| **Stored XSS dari HTML target** | Nama judul halaman atau potongan HTML judol mengeksekusi JS di dashboard Kedavra. | Backend mengembalikan teks tersanitasi/mentah sebagai JSON; frontend **dilarang** memakai `dangerouslySetInnerHTML` untuk data hasil scan. |
+| **Kebocoran secret hasil probe** | Isi `.env`/credential target tersimpan mentah di database/log Kedavra. | Redaction pipeline sebelum menyimpan `evidence_redacted`, sebelum logging, dan sebelum mengirim input ke AI lokal. Hanya simpan status HTTP, panjang response, dan nama key env yang ter-redact (`KEY=[REDACTED]`). |
+| **Prompt Injection via konten web (Phase 2.5)** | Halaman judol menyisipkan instruksi agar Ollama melapor "situs aman". | Pisahkan ketat system prompt vs data web (*untrusted* dalam delimiter eksplisit), wajib structured JSON output + validasi schema di Go, **tanpa tool-calling**, dan AI dilarang mengubah status `findings` secara otomatis. |
+| **SSRF / Exposure via endpoint Ollama** | User mengarahkan server ke host internal melalui URL AI atau Ollama `11434` terekspos publik. | `OLLAMA_BASE_URL` hanya berasal dari konfigurasi server (`.env`), tidak pernah dari input bebas user. Bind Ollama hanya di localhost/jaringan privat internal. |
+| **Resource Exhaustion / Zip-bomb / Overload GPU** | Worker hang/OOM atau Ollama macet karena payload besar. | Timeout request ketat (10s HTTP scan; 60–120s AI), `io.LimitReader` (default 2 MB), HTML stripping & batas karakter sebelum masuk prompt AI, concurrency Asynq terpisah (`1`–`2` untuk job AI), dan rate limit per target host. |
+| **Stored XSS dari HTML target / output AI** | Nama judul halaman, potongan HTML judol, atau teks AI mengeksekusi JS di dashboard. | Backend mengembalikan teks sebagai JSON; frontend **dilarang** memakai `dangerouslySetInnerHTML` untuk data hasil scan maupun output AI. |
 | **Kebocoran kredensial notifikasi** | Token bot Telegram / webhook bocor lewat API atau DB dump. | Enkripsi AES-256-GCM sebelum simpan (`config_encrypted`) dan mask di response API. |
 
 ## 2. Daftar CIDR Terblokir (Default)
 
-Selalu tolak koneksi ke:
+Selalu tolak koneksi scanner ke:
 - IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`
 - IPv6: `::/128`, `::1/128`, `::ffff:0:0/96` (evaluasi IPv4 mapped-nya terhadap aturan IPv4), `64:ff9b::/96`, `100::/64`, `2001:db8::/32`, `fc00::/7`, `fe80::/10`, `ff00::/8`
 
@@ -33,3 +35,9 @@ Pengecualian **hanya** untuk automated testing lokal:
 | `safe` | Ya (wajib verified) | `passive` + probe ringan non-destruktif (CORS, daftar path sensitif kecil dengan rate limit rendah, directory listing). |
 | `standard` | Staging / approved | `safe` + tech fingerprinting & template Nuclei aman (Phase 3). |
 | `active` | Hanya `staging`/`lab`/approval tertulis | Pengujian kerentanan aktif terkurasi (Phase 3). |
+
+## 4. Prinsip Penggunaan AI Lokal (Ollama)
+
+- **Opt-in & Fail-open untuk UX**: default `AI_ENABLED=false`; jika Ollama offline/timeout, job AI ditandai `skipped`/`failed` di `ai_analyses`, **tidak pernah** menggagalkan `scan_runs` utama.
+- **Deterministic-first**: skor kesehatan & status temuan murni berasal dari rule dan check deterministik.
+- **Zero auto-mutation**: AI tidak memiliki hak mengubah `findings.status`, memicu scan, atau mengeksekusi perintah sistem.

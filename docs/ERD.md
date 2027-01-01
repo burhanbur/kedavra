@@ -1,290 +1,59 @@
 # ERD & Desain Database — Kedavra
 
-Semua tabel mengikuti konvensi starter kit (`apps/api/migrations/`):
+**Sumber kebenaran (Single Source of Truth) untuk diagram ERD ada di [`docs/schema.dbml`](./schema.dbml)** — format **DBML** yang siap langsung di-paste/import ke **[dbdiagram.io](https://dbdiagram.io/d)**.
+
+## Cara Membuka di `dbdiagram.io`
+
+1. Buka [https://dbdiagram.io/d](https://dbdiagram.io/d).
+2. Salin seluruh isi `docs/schema.dbml` dan tempel ke panel editor DBML (atau import file `.dbml`).
+3. Semua tabel sudah dikelompokkan dengan `TableGroup` (`auth_rbac`, `phase_1_foundation`, `phase_2_scanner_antijudol`, `phase_2_5_optional_ai`, `phase_3_pentest_reporting`, `phase_4_monitoring_alerts`) dan `Enum` bertipe PostgreSQL.
+
+## Konvensi Skema
+
+Mengikuti konvensi starter kit (`apps/api/migrations/00001_create_users_and_rbac.sql`):
 - Primary key: `UUID` (RFC 9562 **UUIDv7**).
-- Timestamp: `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP`.
-- Soft delete: `deleted_at TIMESTAMPTZ NULL` pada entitas utama.
+- Timestamp: `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP` (UTC).
+- Soft delete: `deleted_at TIMESTAMPTZ NULL` pada entitas utama (`users`, `roles`, `assets`, `finding_comments`).
 - Migrasi: **Goose SQL** di `apps/api/migrations/`.
 
-## Diagram Relasi (Phase 1–4)
+## Ringkasan Tabel per Phase
 
-```mermaid
-erDiagram
-    users ||--o{ user_roles : has
-    roles ||--o{ user_roles : assigned
-    roles ||--o{ role_permissions : grants
-    permissions ||--o{ role_permissions : included
+| Group | Tabel | Keterangan |
+|---|---|---|
+| `auth_rbac` | `users`, `roles`, `permissions`, `user_roles`, `role_permissions` | Sudah ada di migrasi `00001_create_users_and_rbac.sql`. |
+| `phase_1_foundation` | `assets`, `asset_verifications`, `audit_logs` | Registry website target, verifikasi kepemilikan domain, jejak audit. |
+| `phase_2_scanner_antijudol` | `scan_runs`, `scan_checks`, `findings`, `finding_occurrences`, `page_baselines`, `keyword_rules` | Engine scan async, deduplikasi temuan, snapshot baseline, kamus judol berbobot. |
+| `phase_2_5_optional_ai` | `ai_analyses` | Riwayat analisis opsional AI lokal (Ollama / Qwen4 35B) sebagai co-pilot. |
+| `phase_3_pentest_reporting` | `asset_technologies`, `finding_comments`, `finding_evidences`, `reports` | Tech fingerprinting, kolaborasi temuan, bukti PoC, laporan ekspor. |
+| `phase_4_monitoring_alerts` | `scan_schedules`, `notification_channels`, `notification_deliveries` | Jadwal scan berkala & notifikasi terenkripsi. |
 
-    users ||--o{ assets : owns
-    users ||--o{ audit_logs : performs
-    assets ||--o{ asset_verifications : verifies
-    assets ||--o{ scan_runs : scanned_by
-    assets ||--o{ findings : has
-    assets ||--o{ page_baselines : baselines
-    assets ||--o{ asset_technologies : runs
-    assets ||--o{ scan_schedules : scheduled_with
-    assets ||--o{ reports : reported_in
+## Constraint Khusus di Migrasi PostgreSQL (Di Luar DBML Dasar)
 
-    scan_runs ||--o{ scan_checks : contains
-    scan_runs ||--o{ finding_occurrences : detects
-    findings ||--o{ finding_occurrences : tracks
-    findings ||--o{ finding_comments : discusses
-    findings ||--o{ finding_evidences : attaches
-
-    users ||--o{ finding_comments : writes
-    users ||--o{ finding_evidences : uploads
-    users ||--o{ reports : generates
-    scan_schedules ||--o{ scan_runs : triggers
-    notification_channels ||--o{ notification_deliveries : sends
-    scan_runs ||--o{ notification_deliveries : notifies
-
-    users {
-        uuid id PK
-        varchar username UK
-        varchar email UK
-        text password_hash
-        varchar name
-        boolean is_active
-        timestamptz created_at
-        timestamptz updated_at
-        timestamptz deleted_at
-    }
-
-    assets {
-        uuid id PK
-        varchar name
-        varchar base_url
-        varchar hostname
-        varchar environment "production|staging|development|lab"
-        varchar criticality "low|medium|high|critical"
-        varchar verification_status "unverified|pending|verified|failed"
-        timestamptz verified_at
-        uuid owner_id FK
-        uuid active_scan_approved_by FK
-        timestamptz active_scan_approved_at
-        integer health_score "0..100"
-        timestamptz last_scan_at
-        jsonb tags
-        text notes
-        timestamptz created_at
-        timestamptz updated_at
-        timestamptz deleted_at
-    }
-
-    asset_verifications {
-        uuid id PK
-        uuid asset_id FK
-        varchar method "dns_txt|http_well_known|meta_tag"
-        varchar token_hash
-        varchar status "pending|verified|failed|expired"
-        text last_error
-        timestamptz expires_at
-        timestamptz verified_at
-        uuid created_by FK
-        timestamptz created_at
-    }
-
-    audit_logs {
-        uuid id PK
-        uuid actor_id FK
-        varchar action
-        varchar resource_type
-        uuid resource_id
-        jsonb metadata
-        varchar ip_address
-        timestamptz created_at
-    }
-
-    scan_runs {
-        uuid id PK
-        uuid asset_id FK
-        uuid schedule_id FK
-        varchar profile "passive|safe|standard|active"
-        varchar status "queued|running|completed|failed|cancelled"
-        varchar target_url
-        varchar resolved_ip
-        integer health_score
-        integer critical_count
-        integer high_count
-        integer medium_count
-        integer low_count
-        integer info_count
-        text error_message
-        timestamptz started_at
-        timestamptz finished_at
-        uuid created_by FK
-        timestamptz created_at
-    }
-
-    scan_checks {
-        uuid id PK
-        uuid scan_run_id FK
-        varchar check_key
-        varchar status "passed|warning|failed|skipped|error"
-        integer duration_ms
-        text summary
-        jsonb details
-        timestamptz created_at
-    }
-
-    findings {
-        uuid id PK
-        uuid asset_id FK
-        varchar fingerprint "hash unik asset+rule+lokasi"
-        varchar rule_code
-        varchar category "config|tls|headers|exposure|judol|cloaking|redirect|defacement|vuln"
-        varchar severity "critical|high|medium|low|info"
-        varchar status "open|in_progress|resolved|accepted_risk|false_positive"
-        varchar title
-        text summary_plain
-        text impact_plain
-        text remediation_steps
-        varchar owasp_category
-        varchar cwe_id
-        varchar affected_url
-        integer occurrence_count
-        timestamptz first_seen_at
-        timestamptz last_seen_at
-        timestamptz resolved_at
-        uuid assigned_to FK
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    finding_occurrences {
-        uuid id PK
-        uuid finding_id FK
-        uuid scan_run_id FK
-        varchar check_key
-        jsonb evidence_redacted
-        timestamptz detected_at
-    }
-
-    page_baselines {
-        uuid id PK
-        uuid asset_id FK
-        varchar page_path
-        varchar content_hash
-        varchar title
-        jsonb external_domains
-        jsonb script_sources
-        integer outbound_link_count
-        boolean is_approved
-        uuid approved_by FK
-        timestamptz approved_at
-        timestamptz created_at
-    }
-
-    keyword_rules {
-        uuid id PK
-        varchar keyword
-        varchar match_type "substring|word|regex"
-        varchar category "judol|slot|togel|spam|phishing"
-        integer weight "1..100"
-        boolean is_active
-        uuid created_by FK
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    asset_technologies {
-        uuid id PK
-        uuid asset_id FK
-        varchar name
-        varchar version
-        varchar category
-        varchar confidence
-        timestamptz first_seen_at
-        timestamptz last_seen_at
-    }
-
-    finding_comments {
-        uuid id PK
-        uuid finding_id FK
-        uuid author_id FK
-        text body
-        timestamptz created_at
-        timestamptz updated_at
-        timestamptz deleted_at
-    }
-
-    finding_evidences {
-        uuid id PK
-        uuid finding_id FK
-        varchar storage_key
-        varchar original_name
-        varchar mime_type
-        bigint size_bytes
-        uuid uploaded_by FK
-        timestamptz created_at
-    }
-
-    reports {
-        uuid id PK
-        uuid asset_id FK
-        uuid scan_run_id FK
-        varchar format "markdown|html|pdf"
-        varchar title
-        varchar storage_key
-        integer score_snapshot
-        jsonb summary_snapshot
-        uuid generated_by FK
-        timestamptz created_at
-    }
-
-    scan_schedules {
-        uuid id PK
-        uuid asset_id FK
-        varchar cron_expr
-        varchar profile "passive|safe|standard"
-        boolean is_enabled
-        timestamptz next_run_at
-        timestamptz last_run_at
-        uuid created_by FK
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    notification_channels {
-        uuid id PK
-        varchar name
-        varchar channel_type "telegram|email|webhook"
-        text config_encrypted
-        varchar min_severity "critical|high|medium"
-        boolean is_active
-        uuid created_by FK
-        timestamptz created_at
-        timestamptz updated_at
-    }
-
-    notification_deliveries {
-        uuid id PK
-        uuid channel_id FK
-        uuid scan_run_id FK
-        varchar status "pending|sent|failed"
-        integer attempt_count
-        text last_error
-        timestamptz sent_at
-        timestamptz created_at
-    }
-```
+DBML tidak menampilkan predikat `WHERE` pada partial index dan ekspresi `CHECK`. Implementasikan constraint berikut di file migrasi Goose:
+- **`users`**: partial unique index `lower(username)` dan `lower(email)` `WHERE deleted_at IS NULL`; CHECK normalisasi `lower(btrim(...))`.
+- **`roles`**: partial unique index `lower(name)` `WHERE deleted_at IS NULL`; CHECK format `code`.
+- **`permissions`**: CHECK format `code` (`module.action`).
+- **`assets`**: partial unique index `(lower(hostname), environment)` `WHERE deleted_at IS NULL`; CHECK `health_score IS NULL OR health_score BETWEEN 0 AND 100`.
+- **`scan_runs`**: CHECK `health_score IS NULL OR health_score BETWEEN 0 AND 100`.
+- **`page_baselines`**: partial unique index `(asset_id, page_path)` `WHERE is_approved = TRUE` (hanya 1 baseline aktif per path).
+- **`keyword_rules`**: CHECK `weight BETWEEN 1 AND 100`.
+- **`ai_analyses`**: CHECK minimal satu target (`finding_id`, `scan_run_id`, atau `report_id`) tidak NULL; CHECK `confidence IS NULL OR (confidence >= 0 AND confidence <= 1)`.
+- **`finding_evidences`**: CHECK `size_bytes > 0`.
+- **`scan_schedules`**: CHECK `profile IN ('passive', 'safe', 'standard')`.
 
 ## Catatan Desain Penting
 
-1. **Deduplikasi `findings`**: Unique constraint pada `(asset_id, fingerprint)`. Saat scan ulang masih menemukan isu yang sama, baris `findings` di-update (`last_seen_at`, `occurrence_count++`) dan satu baris baru ditambahkan ke `finding_occurrences`. Saat isu tidak lagi muncul pada scan lengkap, status otomatis berpindah ke `resolved`.
-2. **Keamanan token verifikasi**: `asset_verifications.token_hash` menyimpan hash token (SHA-256), bukan token mentah jangka panjang — token mentah hanya ditampilkan saat dibuat atau diturunkan aman dari verifikasi aktif (atau disimpan terenkripsi bila perlu tampil ulang; **keputusan final di ADR Phase 1**).
-3. **Katalog Permission Tambahan (RBAC)**:
+1. **Deduplikasi `findings`**: Unique constraint `(asset_id, fingerprint)`. Saat scan ulang menemukan isu sama, `last_seen_at` dan `occurrence_count` di-update serta baris baru ditambahkan ke `finding_occurrences`. Saat isu hilang pada scan lengkap, status otomatis berpindah ke `resolved`.
+2. **Token verifikasi**: `asset_verifications.token_hash` menyimpan hash SHA-256 token verifikasi; jangan menyimpan token mentah jangka panjang.
+3. **AI bersifat assistive**: `ai_analyses` terpisah dari `findings` sehingga keputusan utama & status `findings` tetap deterministik (AI hanya memberi saran/anotasi, tidak pernah mengubah status otomatis).
+4. **Katalog Permission RBAC Kedavra**:
    - `assets.read`, `assets.create`, `assets.update`, `assets.delete`, `assets.verify`, `assets.approve_active`
    - `scans.read`, `scans.create`, `scans.cancel`
    - `findings.read`, `findings.update`, `findings.comment`
    - `rules.read`, `rules.manage`
    - `baselines.read`, `baselines.manage`
+   - `ai.read`, `ai.analyze`
    - `reports.read`, `reports.generate`
    - `schedules.read`, `schedules.manage`
    - `notifications.read`, `notifications.manage`
    - `audit_logs.read`
-4. **Indeks Penting**:
-   - `assets`: unique partial index `(lower(hostname), environment)` where `deleted_at IS NULL`.
-   - `scan_runs`: `(asset_id, created_at DESC)`, `(status, created_at)`.
-   - `findings`: unique `(asset_id, fingerprint)`, index `(asset_id, status, severity)`.
-   - `audit_logs`: `(created_at DESC)`, `(resource_type, resource_id)`.

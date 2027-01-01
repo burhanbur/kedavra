@@ -1,8 +1,10 @@
 # PRD — Kedavra
 
-**Versi:** 0.1 (Draft MVP)  
+**Versi:** 0.2 (Pre-development Setup)  
 **Nama Produk:** Kedavra  
-**Status:** Disetujui untuk perencanaan bertahap (Phase 1–4)
+**Repository:** `https://github.com/burhanbur/kedavra.git`  
+**PRIMA:** Workspace `SPRIGAN` (`id: 7`) → Project `Kedavra` (`id: 29`, key `KEDAVR`)  
+**Status:** Setup monorepo & dokumen fondasi (belum masuk pembuatan tiket)
 
 ## 1. Latar Belakang & Masalah
 
@@ -20,13 +22,14 @@ Membangun platform keamanan web terpadu yang:
 1. **Aman digunakan & terotorisasi** — mewajibkan verifikasi kepemilikan domain sebelum scan, lengkap dengan guardrail anti-SSRF dan profil scan bertingkat.
 2. **Relevan dengan ancaman nyata** — menggabungkan audit keamanan web/API (pentest dasar–lanjut) dan deteksi dini judol/defacement dalam satu tempat.
 3. **Ramah untuk user awam** — menyajikan skor kesehatan 0–100, penjelasan bahasa Indonesia sederhana (*Apa yang salah? Kenapa bahaya?*), serta panduan perbaikan langkah demi langkah.
-4. **Siap dipakai tim IT kantor** — mendukung RBAC, riwayat scan, deduplikasi temuan, re-scan verifikasi, laporan PDF/Markdown, dan monitoring terjadwal.
+4. **Menjaga privasi data internal** — opsional diperkaya dengan **AI lokal (Ollama — Qwen4 35B)** sehingga data hasil scan tidak pernah keluar ke cloud AI pihak ketiga.
+5. **Siap dipakai tim IT kantor** — mendukung RBAC, riwayat scan, deduplikasi temuan, re-scan verifikasi, laporan PDF/Markdown, dan monitoring terjadwal.
 
 ## 3. Pengguna Utama (Persona)
 
 | Role | Deskripsi | Kebutuhan Utama |
 |---|---|---|
-| **Super Admin / Security Lead** | Pengelola Kedavra & tim IT | Kelola user/role, aturan keyword judol, approval scan aktif, audit log. |
+| **Super Admin / Security Lead** | Pengelola Kedavra & tim IT | Kelola user/role, aturan keyword judol, toggle Ollama AI, approval scan aktif, audit log. |
 | **App Owner / Admin Web (Awam)** | Pengelola website tertentu | Skor kesehatan jelas, deteksi judol/perubahan aneh, panduan benerin gampang. |
 | **Developer / Pentester** | Tim teknis yang memperbaiki/menguji | Bukti teknis ter-redact, CWE/OWASP mapping, re-scan, export laporan. |
 | **Viewer / Pimpinan** | Manajemen / pembaca laporan | Ringkasan kondisi keamanan dan laporan siap baca. |
@@ -59,11 +62,18 @@ Membangun platform keamanan web terpadu yang:
   - **Page Baseline & Diff**: simpan snapshot hash/judul/daftar domain eksternal yang disetujui, lalu tandai perubahan tak wajar.
 - **Remediation Playbook Bahasa Awam** + kalkulasi **Health Score (0–100)** + deduplikasi `findings` + fitur **Re-scan Verifikasi**.
 
+### Phase 2.5 (Opsional) — Local AI Co-Pilot (Ollama / Qwen4 35B)
+- Integrasi opsional ke server Ollama lokal (`AI_ENABLED=false` default / graceful fallback bila offline).
+- **Second-Opinion Anti-Judol & Cloaking**: klasifikasi konteks untuk kasus skor abu-abu (mis. artikel berita tentang judol vs halaman spam judol ter-obfuscate `sl0t`/`g4c0r`).
+- **AI Finding Explainer**: menerjemahkan temuan teknis ke bahasa awam + saran config spesifik stack target.
+- Semua pemanggilan AI dijalankan asinkron via Asynq worker dengan output terstruktur JSON dan tersimpan di tabel `ai_analyses`.
+
 ### Phase 3 — Deep Pentest Integration, Collaboration & Reporting
 - Tech stack fingerprinting (server, framework, CMS, versi terdeteksi) & referensi risiko versi usang.
 - Integrasi **Nuclei** terisolasi (tanpa shell string, template terkurasi) untuk mode `standard`/`active` pada target `staging`/`lab` atau dengan approval tertulis.
 - Kolaborasi temuan: komentar, upload bukti PoC/screenshot (validasi MIME/ukuran, storage lokal/S3).
-- Export laporan keamanan dalam format **Markdown, HTML, dan PDF** (ringkasan eksekutif untuk pimpinan + detail teknis untuk dev).
+- Export laporan keamanan dalam format **Markdown, HTML, dan PDF** (ringkasan eksekutif untuk pimpinan + opsi ringkasan AI Ollama + detail teknis untuk dev).
+- (Opsional lanjutan) Q&A perbaikan per temuan menggunakan Ollama lokal.
 
 ### Phase 4 — Scheduled Monitoring & Alerting
 - Jadwal scan otomatis (cron per asset, mis. cek anti-judol berkala).
@@ -73,7 +83,8 @@ Membangun platform keamanan web terpadu yang:
 ## 5. Non-Functional Requirements
 
 - **Keamanan Aplikasi**: Kepatuhan penuh terhadap `docs/SECURITY_ARCHITECTURE.md`.
-- **Reliabilitas**: Scan panjang tidak memblokir API (dijalankan di worker Asynq dengan retry policy terkendali).
+- **Privasi AI**: Integrasi AI bersifat **on-premise/lokal** (Ollama) dan **opsional**; hasil scan tetap berjalan normal tanpa AI.
+- **Reliabilitas**: Scan & analisis AI panjang tidak memblokir API (dijalankan di worker Asynq dengan retry policy terkendali).
 - **Performa & Etika Scan**: Timeout per request ketat (default 10s), batas ukuran response (2 MB), rate limit per domain agar tidak membebani web target.
 - **UX Bahasa Indonesia**: Pesan error, label severity, penjelasan temuan, dan langkah perbaikan mudah dipahami pengguna non-teknis.
 - **Kualitas Kode**: Unit test untuk scanner/guard/service, integration test dengan dummy lab, type-safe frontend, kontrak OpenAPI up-to-date.
@@ -82,3 +93,4 @@ Membangun platform keamanan web terpadu yang:
 
 - Eksploitasi destruktif, brute-force password agresif, DDoS/load attack, atau pengambilan data nyata dari target.
 - Pemindaian terhadap domain pihak ketiga tanpa verifikasi kepemilikan.
+- Mengirim isi mentah website/secret kantor ke LLM cloud pihak ketiga.

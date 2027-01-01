@@ -1,0 +1,676 @@
+// Kedavra — Database Schema (DBML for https://dbdiagram.io)
+// Single Source of Truth ERD. Selalu perbarui file ini bersamaan dengan migrasi Goose di apps/api/migrations/.
+// Catatan: Constraint CHECK & partial index (WHERE deleted_at IS NULL) dijelaskan di Note tiap tabel.
+
+Project kedavra {
+  database_type: 'PostgreSQL'
+  Note: '''
+    Kedavra — Web Security Audit, Pentest Assistant, & Anti-Judol / Defacement Monitor.
+    Konvensi:
+    - Primary key: UUID (RFC 9562 UUIDv7).
+    - Timestamp: timestamptz (UTC).
+    - Soft delete: deleted_at nullable pada entitas utama.
+  '''
+}
+
+// Enums
+Enum asset_environment {
+  production
+  staging
+  development
+  lab
+}
+
+Enum criticality_level {
+  low
+  medium
+  high
+  critical
+}
+
+Enum verification_status {
+  unverified
+  pending
+  verified
+  failed
+}
+
+Enum verification_method {
+  dns_txt
+  http_well_known
+  meta_tag
+}
+
+Enum verification_record_status {
+  pending
+  verified
+  failed
+  expired
+}
+
+Enum scan_profile {
+  passive
+  safe
+  standard
+  active
+}
+
+Enum scan_run_status {
+  queued
+  running
+  completed
+  failed
+  cancelled
+}
+
+Enum scan_check_status {
+  passed
+  warning
+  failed
+  skipped
+  error
+}
+
+Enum finding_category {
+  config
+  tls
+  headers
+  exposure
+  judol
+  cloaking
+  redirect
+  defacement
+  vuln
+}
+
+Enum severity_level {
+  critical
+  high
+  medium
+  low
+  info
+}
+
+Enum finding_status {
+  open
+  in_progress
+  resolved
+  accepted_risk
+  false_positive
+}
+
+Enum keyword_match_type {
+  substring
+  word
+  regex
+}
+
+Enum keyword_category {
+  judol
+  slot
+  togel
+  spam
+  phishing
+}
+
+Enum ai_analysis_kind {
+  finding_explain
+  judol_second_opinion
+  executive_summary
+  remediation_qa
+}
+
+Enum ai_analysis_status {
+  queued
+  running
+  completed
+  failed
+  skipped
+}
+
+Enum report_format {
+  markdown
+  html
+  pdf
+}
+
+Enum notification_channel_type {
+  telegram
+  email
+  webhook
+}
+
+Enum notification_min_severity {
+  critical
+  high
+  medium
+}
+
+Enum delivery_status {
+  pending
+  sent
+  failed
+}
+
+// Auth & RBAC (Existing — 00001_create_users_and_rbac.sql)
+Table users {
+  id uuid [pk]
+  username varchar(50) [not null]
+  email varchar(255) [not null]
+  password_hash text [not null]
+  name varchar(120) [not null]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  deleted_at timestamptz
+
+  indexes {
+    (username) [name: 'users_username_unique_active']
+    (email) [name: 'users_email_unique_active']
+    (id, is_active) [name: 'users_active_lookup_idx']
+  }
+
+  Note: '''
+    Partial unique index di PostgreSQL:
+    - lower(username) WHERE deleted_at IS NULL
+    - lower(email) WHERE deleted_at IS NULL
+    - (id, is_active) WHERE deleted_at IS NULL
+    CHECK: username & email tidak kosong dan ter-normalisasi lower(btrim(...)).
+  '''
+}
+
+Table roles {
+  id uuid [pk]
+  code varchar(80) [not null, unique]
+  name varchar(120) [not null]
+  description text
+  is_system boolean [not null, default: false]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  deleted_at timestamptz
+
+  indexes {
+    (name) [name: 'roles_name_unique_active']
+  }
+
+  Note: 'Partial unique index: lower(name) WHERE deleted_at IS NULL. CHECK: code format.'
+}
+
+Table permissions {
+  id uuid [pk]
+  code varchar(120) [not null, unique]
+  name varchar(120) [not null]
+  description text
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: 'CHECK: code format module.action.'
+}
+
+Table user_roles {
+  user_id uuid [not null]
+  role_id uuid [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  created_by uuid
+
+  indexes {
+    (user_id, role_id) [pk]
+    (role_id) [name: 'user_roles_role_id_idx']
+  }
+}
+
+Table role_permissions {
+  role_id uuid [not null]
+  permission_id uuid [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  created_by uuid
+
+  indexes {
+    (role_id, permission_id) [pk]
+    (permission_id) [name: 'role_permissions_permission_id_idx']
+  }
+}
+
+// Phase 1 — Assets, Ownership Verification & Audit Logs
+Table assets {
+  id uuid [pk]
+  name varchar(150) [not null]
+  base_url varchar(512) [not null]
+  hostname varchar(255) [not null]
+  environment asset_environment [not null, default: 'production']
+  criticality criticality_level [not null, default: 'medium']
+  verification_status verification_status [not null, default: 'unverified']
+  verified_at timestamptz
+  owner_id uuid [not null]
+  active_scan_approved_by uuid
+  active_scan_approved_at timestamptz
+  health_score integer [note: '0..100, null jika belum pernah di-scan']
+  last_scan_at timestamptz
+  tags jsonb [not null, default: `'[]'::jsonb`]
+  notes text
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  deleted_at timestamptz
+
+  indexes {
+    (hostname, environment) [name: 'assets_hostname_env_unique_active']
+    (owner_id) [name: 'assets_owner_id_idx']
+    (verification_status) [name: 'assets_verification_status_idx']
+  }
+
+  Note: '''
+    Partial unique index: (lower(hostname), environment) WHERE deleted_at IS NULL.
+    CHECK: health_score IS NULL OR (health_score BETWEEN 0 AND 100).
+    Target environment=lab hanya dapat di-scan jika ALLOW_LAB_TARGETS=true & host ada di LAB_ALLOWED_HOSTS.
+  '''
+}
+
+Table asset_verifications {
+  id uuid [pk]
+  asset_id uuid [not null]
+  method verification_method [not null]
+  token_hash varchar(64) [not null, note: 'SHA-256 hex token verifikasi']
+  status verification_record_status [not null, default: 'pending']
+  last_error text
+  expires_at timestamptz [not null]
+  verified_at timestamptz
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, created_at) [name: 'asset_verifications_asset_created_idx']
+    (status, expires_at) [name: 'asset_verifications_status_expires_idx']
+  }
+
+  Note: 'Token mentah tidak disimpan jangka panjang; hanya SHA-256 hash untuk pengecekan aman.'
+}
+
+Table audit_logs {
+  id uuid [pk]
+  actor_id uuid
+  action varchar(120) [not null, note: 'mis. asset.verified, scan.started, finding.status_updated']
+  resource_type varchar(80) [not null]
+  resource_id uuid
+  metadata jsonb [not null, default: `'{}'::jsonb`]
+  ip_address varchar(45)
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (created_at) [name: 'audit_logs_created_at_idx']
+    (resource_type, resource_id) [name: 'audit_logs_resource_idx']
+    (actor_id, created_at) [name: 'audit_logs_actor_created_idx']
+  }
+}
+
+// Phase 2 — Scanner Engine, Findings, Baselines & Anti-Judol
+Table scan_runs {
+  id uuid [pk]
+  asset_id uuid [not null]
+  schedule_id uuid [note: 'Diisi pada Phase 4 saat scan dipicu jadwal']
+  profile scan_profile [not null, default: 'safe']
+  status scan_run_status [not null, default: 'queued']
+  target_url varchar(512) [not null]
+  resolved_ip varchar(45)
+  health_score integer [note: '0..100 snapshot hasil run']
+  critical_count integer [not null, default: 0]
+  high_count integer [not null, default: 0]
+  medium_count integer [not null, default: 0]
+  low_count integer [not null, default: 0]
+  info_count integer [not null, default: 0]
+  error_message text
+  started_at timestamptz
+  finished_at timestamptz
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, created_at) [name: 'scan_runs_asset_created_idx']
+    (status, created_at) [name: 'scan_runs_status_created_idx']
+    (schedule_id) [name: 'scan_runs_schedule_id_idx']
+  }
+
+  Note: 'CHECK: health_score IS NULL OR (health_score BETWEEN 0 AND 100).'
+}
+
+Table scan_checks {
+  id uuid [pk]
+  scan_run_id uuid [not null]
+  check_key varchar(80) [not null, note: 'mis. tls_cert, security_headers, judol_content, cloaking_check']
+  status scan_check_status [not null]
+  duration_ms integer [not null, default: 0]
+  summary text
+  details jsonb [not null, default: `'{}'::jsonb`]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (scan_run_id, check_key) [unique, name: 'scan_checks_run_key_uk']
+  }
+}
+
+Table findings {
+  id uuid [pk]
+  asset_id uuid [not null]
+  fingerprint varchar(64) [not null, note: 'SHA-256 unik untuk deduplikasi (asset + rule + lokasi)']
+  rule_code varchar(100) [not null]
+  category finding_category [not null]
+  severity severity_level [not null]
+  status finding_status [not null, default: 'open']
+  title varchar(255) [not null]
+  summary_plain text [not null, note: 'Penjelasan bahasa awam: apa yang ditemukan']
+  impact_plain text [not null, note: 'Penjelasan bahasa awam: kenapa berbahaya']
+  remediation_steps text [not null, note: 'Panduan perbaikan langkah demi langkah']
+  owasp_category varchar(80)
+  cwe_id varchar(30)
+  affected_url varchar(512)
+  occurrence_count integer [not null, default: 1]
+  first_seen_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  last_seen_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  resolved_at timestamptz
+  assigned_to uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, fingerprint) [unique, name: 'findings_asset_fingerprint_uk']
+    (asset_id, status, severity) [name: 'findings_asset_status_severity_idx']
+    (category, severity) [name: 'findings_category_severity_idx']
+  }
+}
+
+Table finding_occurrences {
+  id uuid [pk]
+  finding_id uuid [not null]
+  scan_run_id uuid [not null]
+  check_key varchar(80) [not null]
+  evidence_redacted jsonb [not null, default: `'{}'::jsonb`, note: 'Wajib sudah melalui redaction pipeline']
+  detected_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (finding_id, scan_run_id) [unique, name: 'finding_occurrences_finding_run_uk']
+    (scan_run_id) [name: 'finding_occurrences_scan_run_idx']
+  }
+}
+
+Table page_baselines {
+  id uuid [pk]
+  asset_id uuid [not null]
+  page_path varchar(512) [not null, default: '/']
+  content_hash varchar(64) [not null, note: 'SHA-256 konten teks ternormalisasi']
+  title varchar(255)
+  external_domains jsonb [not null, default: `'[]'::jsonb`]
+  script_sources jsonb [not null, default: `'[]'::jsonb`]
+  outbound_link_count integer [not null, default: 0]
+  is_approved boolean [not null, default: false]
+  approved_by uuid
+  approved_at timestamptz
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, page_path, created_at) [name: 'page_baselines_asset_path_created_idx']
+    (asset_id, page_path, is_approved) [name: 'page_baselines_approved_lookup_idx']
+  }
+
+  Note: 'Hanya 1 baseline aktif/approved per (asset_id, page_path) via partial unique index WHERE is_approved = TRUE.'
+}
+
+Table keyword_rules {
+  id uuid [pk]
+  keyword varchar(150) [not null]
+  match_type keyword_match_type [not null, default: 'word']
+  category keyword_category [not null, default: 'judol']
+  weight integer [not null, default: 10, note: 'Bobot 1..100 untuk menekan false positive']
+  is_active boolean [not null, default: true]
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (keyword, match_type, category) [unique, name: 'keyword_rules_unique_def']
+    (is_active, category) [name: 'keyword_rules_active_cat_idx']
+  }
+
+  Note: 'CHECK: weight BETWEEN 1 AND 100.'
+}
+
+// Phase 2.5 (Opsional) — Local AI Co-Pilot (Ollama / Qwen4 35B)
+Table ai_analyses {
+  id uuid [pk]
+  kind ai_analysis_kind [not null]
+  status ai_analysis_status [not null, default: 'queued']
+  finding_id uuid [note: 'Diisi untuk finding_explain / remediation_qa']
+  scan_run_id uuid [note: 'Diisi untuk judol_second_opinion / executive_summary']
+  report_id uuid [note: 'Diisi untuk executive_summary pada laporan']
+  provider varchar(40) [not null, default: 'ollama']
+  model_name varchar(120) [not null, note: 'mis. qwen4:35b']
+  prompt_version varchar(40) [not null]
+  verdict varchar(60) [note: 'mis. likely_spam, likely_benign, inconclusive']
+  confidence numeric(4,3) [note: '0.000..1.000']
+  summary_plain text
+  remediation_suggestion text
+  structured_output jsonb [not null, default: `'{}'::jsonb`, note: 'Hasil JSON tervalidasi schema']
+  input_tokens integer
+  output_tokens integer
+  duration_ms integer
+  error_message text
+  requested_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  finished_at timestamptz
+
+  indexes {
+    (finding_id, created_at) [name: 'ai_analyses_finding_idx']
+    (scan_run_id, kind) [name: 'ai_analyses_scan_kind_idx']
+    (report_id) [name: 'ai_analyses_report_idx']
+    (status, created_at) [name: 'ai_analyses_status_created_idx']
+  }
+
+  Note: '''
+    AI bersifat assistive (bukan penentu utama & tidak boleh mengubah status finding otomatis).
+    CHECK: minimal satu target (finding_id / scan_run_id / report_id) tidak NULL; confidence NULL atau 0..1.
+    Input ke Ollama wajib sudah di-strip & melewati redaction pipeline (anti prompt injection & secret leak).
+  '''
+}
+
+// Phase 3 — Deep Pentest, Collaboration & Reporting
+Table asset_technologies {
+  id uuid [pk]
+  asset_id uuid [not null]
+  name varchar(120) [not null]
+  version varchar(80)
+  category varchar(80) [not null, note: 'server, framework, cms, language, cdn']
+  confidence varchar(30) [not null, default: 'medium']
+  first_seen_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  last_seen_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, name, version) [unique, name: 'asset_technologies_unique_idx']
+  }
+}
+
+Table finding_comments {
+  id uuid [pk]
+  finding_id uuid [not null]
+  author_id uuid
+  body text [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  deleted_at timestamptz
+
+  indexes {
+    (finding_id, created_at) [name: 'finding_comments_finding_created_idx']
+  }
+}
+
+Table finding_evidences {
+  id uuid [pk]
+  finding_id uuid [not null]
+  storage_key varchar(255) [not null, unique]
+  original_name varchar(255) [not null]
+  mime_type varchar(120) [not null]
+  size_bytes bigint [not null]
+  uploaded_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (finding_id, created_at) [name: 'finding_evidences_finding_created_idx']
+  }
+
+  Note: 'CHECK: size_bytes > 0.'
+}
+
+Table reports {
+  id uuid [pk]
+  asset_id uuid [not null]
+  scan_run_id uuid
+  format report_format [not null]
+  title varchar(255) [not null]
+  storage_key varchar(255) [not null, unique]
+  score_snapshot integer
+  summary_snapshot jsonb [not null, default: `'{}'::jsonb`]
+  generated_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id, created_at) [name: 'reports_asset_created_idx']
+    (scan_run_id) [name: 'reports_scan_run_idx']
+  }
+}
+
+// Phase 4 — Scheduled Monitoring & Alerting
+Table scan_schedules {
+  id uuid [pk]
+  asset_id uuid [not null]
+  cron_expr varchar(100) [not null]
+  profile scan_profile [not null, default: 'passive']
+  is_enabled boolean [not null, default: true]
+  next_run_at timestamptz
+  last_run_at timestamptz
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (asset_id) [name: 'scan_schedules_asset_idx']
+    (is_enabled, next_run_at) [name: 'scan_schedules_due_idx']
+  }
+
+  Note: 'CHECK: profile hanya boleh passive, safe, atau standard (active tidak dijadwalkan otomatis).'
+}
+
+Table notification_channels {
+  id uuid [pk]
+  name varchar(120) [not null]
+  channel_type notification_channel_type [not null]
+  config_encrypted text [not null, note: 'AES-256-GCM; tidak pernah dikirim plaintext ke API']
+  min_severity notification_min_severity [not null, default: 'high']
+  is_active boolean [not null, default: true]
+  created_by uuid
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (is_active, channel_type) [name: 'notification_channels_active_idx']
+  }
+}
+
+Table notification_deliveries {
+  id uuid [pk]
+  channel_id uuid [not null]
+  scan_run_id uuid [not null]
+  status delivery_status [not null, default: 'pending']
+  attempt_count integer [not null, default: 0]
+  last_error text
+  sent_at timestamptz
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (status, created_at) [name: 'notification_deliveries_status_idx']
+    (channel_id, scan_run_id) [name: 'notification_deliveries_channel_run_idx']
+  }
+}
+
+// Relationships
+Ref: user_roles.user_id > users.id [delete: cascade]
+Ref: user_roles.role_id > roles.id [delete: cascade]
+Ref: user_roles.created_by > users.id [delete: set null]
+Ref: role_permissions.role_id > roles.id [delete: cascade]
+Ref: role_permissions.permission_id > permissions.id [delete: cascade]
+Ref: role_permissions.created_by > users.id [delete: set null]
+
+Ref: assets.owner_id > users.id [delete: restrict]
+Ref: assets.active_scan_approved_by > users.id [delete: set null]
+Ref: asset_verifications.asset_id > assets.id [delete: cascade]
+Ref: asset_verifications.created_by > users.id [delete: set null]
+Ref: audit_logs.actor_id > users.id [delete: set null]
+
+Ref: scan_runs.asset_id > assets.id [delete: cascade]
+Ref: scan_runs.schedule_id > scan_schedules.id [delete: set null]
+Ref: scan_runs.created_by > users.id [delete: set null]
+Ref: scan_checks.scan_run_id > scan_runs.id [delete: cascade]
+Ref: findings.asset_id > assets.id [delete: cascade]
+Ref: findings.assigned_to > users.id [delete: set null]
+Ref: finding_occurrences.finding_id > findings.id [delete: cascade]
+Ref: finding_occurrences.scan_run_id > scan_runs.id [delete: cascade]
+Ref: page_baselines.asset_id > assets.id [delete: cascade]
+Ref: page_baselines.approved_by > users.id [delete: set null]
+Ref: keyword_rules.created_by > users.id [delete: set null]
+
+Ref: ai_analyses.finding_id > findings.id [delete: cascade]
+Ref: ai_analyses.scan_run_id > scan_runs.id [delete: cascade]
+Ref: ai_analyses.report_id > reports.id [delete: cascade]
+Ref: ai_analyses.requested_by > users.id [delete: set null]
+
+Ref: asset_technologies.asset_id > assets.id [delete: cascade]
+Ref: finding_comments.finding_id > findings.id [delete: cascade]
+Ref: finding_comments.author_id > users.id [delete: set null]
+Ref: finding_evidences.finding_id > findings.id [delete: cascade]
+Ref: finding_evidences.uploaded_by > users.id [delete: set null]
+Ref: reports.asset_id > assets.id [delete: cascade]
+Ref: reports.scan_run_id > scan_runs.id [delete: set null]
+Ref: reports.generated_by > users.id [delete: set null]
+
+Ref: scan_schedules.asset_id > assets.id [delete: cascade]
+Ref: scan_schedules.created_by > users.id [delete: set null]
+Ref: notification_channels.created_by > users.id [delete: set null]
+Ref: notification_deliveries.channel_id > notification_channels.id [delete: cascade]
+Ref: notification_deliveries.scan_run_id > scan_runs.id [delete: cascade]
+
+// Table Groups (for dbdiagram.io layout)
+TableGroup auth_rbac {
+  users
+  roles
+  permissions
+  user_roles
+  role_permissions
+}
+
+TableGroup phase_1_foundation {
+  assets
+  asset_verifications
+  audit_logs
+}
+
+TableGroup phase_2_scanner_antijudol {
+  scan_runs
+  scan_checks
+  findings
+  finding_occurrences
+  page_baselines
+  keyword_rules
+}
+
+TableGroup phase_2_5_optional_ai {
+  ai_analyses
+}
+
+TableGroup phase_3_pentest_reporting {
+  asset_technologies
+  finding_comments
+  finding_evidences
+  reports
+}
+
+TableGroup phase_4_monitoring_alerts {
+  scan_schedules
+  notification_channels
+  notification_deliveries
+}

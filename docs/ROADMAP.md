@@ -1,6 +1,8 @@
 # Roadmap & Rencana Tiket — Kedavra
 
-Setiap phase dipecah menjadi tiket kecil (*vertical slice*) agar mudah dikerjakan, di-test, dan di-review lewat PRIMA + cross-review model kedua.
+Setiap phase dipecah menjadi tiket kecil (*vertical slice*) agar mudah dikerjakan, di-test, dan di-review lewat PRIMA (Workspace `SPRIGAN` / Project `Kedavra`) + cross-review model kedua.
+
+> **Status saat ini:** Tahap setup & dokumentasi fondasi selesai (monorepo, GitHub remote, project PRIMA siap, DBML ERD & docs SOT lengkap). **Tiket belum dibuat** sampai seluruh setup dikonfirmasi OK.
 
 ## Phase 1 — Foundation, Asset Registry & Ownership Verification
 1. **[P1-01] Branding & Alignment Monorepo Kedavra** — Rename sisa identitas `fiber-starter-kit`/`react-starter-kit` ke Kedavra, selaraskan `.env.example`, port/CORS (`api:8080`, `web:5173`), nama queue Asynq, dan verifikasi `make verify`.
@@ -18,11 +20,14 @@ Setiap phase dipecah menjadi tiket kecil (*vertical slice*) agar mudah dikerjaka
 6. **[P2-06] Remediation Playbook Bahasa Awam & Findings API** — Konten panduan perbaikan bahasa Indonesia untuk setiap rule, API list/detail/update status findings + re-scan + approval baseline + CRUD keyword rules.
 7. **[P2-07] Dashboard Kedavra, Scan UI & Detail Temuan Awam (Frontend)** — Ringkasan kesehatan per website, tombol mulai scan + live progress polling, tabel & detail temuan ramah awam (Apa yang salah / Kenapa bahaya / Cara benerin), UI baseline & keyword rules, plus E2E Playwright.
 
+## Phase 2.5 (Opsional) — Local AI Co-Pilot (Ollama / Qwen4 35B)
+1. **[P2-08] Integrasi Ollama Client & Tabel `ai_analyses`** — Migrasi `ai_analyses`, client `internal/platform/ai` (config env `OLLAMA_BASE_URL`, `AI_ENABLED`, structured JSON output, prompt-injection delimiter, input sanitizer/redactor), worker Asynq concurrency terbatas (1–2), fitur *second-opinion* anti-judol & *finding explainer* bahasa awam, fallback aman bila offline + unit test mock.
+
 ## Phase 3 — Deep Pentest Integration, Collaboration & Reporting
 1. **[P3-01] Tech Stack Fingerprinting** — Deteksi server, framework, CMS, versi & simpan di `asset_technologies`.
 2. **[P3-02] Integrasi Nuclei Terisolasi** — Worker wrapper tanpa shell string (`exec.CommandContext`) + template terkurasi untuk profil `standard`/`active` (wajib approval).
 3. **[P3-03] Komentar & Upload Bukti Temuan** — `finding_comments` & `finding_evidences` dengan validasi MIME/size.
-4. **[P3-04] Generator Laporan Keamanan (Markdown/HTML/PDF)** — Export laporan eksekutif & teknis + simpan artifact.
+4. **[P3-04] Generator Laporan Keamanan (Markdown/HTML/PDF)** — Export laporan eksekutif & teknis + opsi *executive summary* AI Ollama + simpan artifact.
 
 ## Phase 4 — Scheduled Monitoring & Alerting
 1. **[P4-01] Scan Scheduler (Cron per Asset)** — `scan_schedules` + dispatcher periodik ke Asynq.
