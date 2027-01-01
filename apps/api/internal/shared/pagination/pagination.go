@@ -2,6 +2,7 @@ package pagination
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,9 @@ func Parse(pageValue, perPageValue string) (Params, error) {
 	perPage, err := parsePositive(perPageValue, DefaultPerPage)
 	if err != nil || perPage > MaxPerPage {
 		return Params{}, fmt.Errorf("per_page harus berupa angka antara 1 dan %d", MaxPerPage)
+	}
+	if page-1 > math.MaxInt/perPage {
+		return Params{}, fmt.Errorf("kombinasi page dan per_page melebihi batas offset")
 	}
 	return Params{Page: page, PerPage: perPage}, nil
 }

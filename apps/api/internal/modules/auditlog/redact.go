@@ -1,125 +1,109 @@
 package auditlog
 
 import (
-	"fmt"
+	"math"
 	"regexp"
 	"strings"
 )
 
 const (
 	redactedPlaceholder = "[REDACTED]"
-	maxRedactDepth      = 8
-	maxStringLen        = 512
+	maxSafeTokenLen     = 120
 )
 
-var sensitiveKeyTokens = []string{
-	"password",
-	"passwd",
-	"pwd",
-	"secret",
-	"token",
-	"authorization",
-	"authheader",
-	"cookie",
-	"apikey",
-	"appkey",
-	"accesskey",
-	"privatekey",
-	"signingkey",
-	"jwt",
-	"credential",
-	"sessionid",
-	"dsn",
-	"envraw",
-	"smtppass",
-	"bottoken",
-	"bearer",
+// allowedMetadataKeys strictly limits audit_logs metadata to known safe fields.
+// Any key outside this set is dropped so arbitrary keys or free text never reach storage.
+var allowedMetadataKeys = map[string]struct{}{
+	"method":              {},
+	"status":              {},
+	"previous_status":     {},
+	"new_status":          {},
+	"environment":         {},
+	"app_stack":           {},
+	"proxy_type":          {},
+	"profile":             {},
+	"mode":                {},
+	"source":              {},
+	"severity":            {},
+	"category":            {},
+	"verification_status": {},
+	"rule_code":           {},
+	"check_key":           {},
+	"ecosystem":           {},
+	"format":              {},
+	"provider":            {},
+	"model_name":          {},
+	"channel_type":        {},
+	"input_type":          {},
+	"hostname":            {},
+	"target_host":         {},
+	"role_code":           {},
+	"permission_code":     {},
+	"count":               {},
+	"total":               {},
+	"findings_count":      {},
+	"duration_ms":         {},
+	"health_score":        {},
+	"is_active":           {},
+	"is_enabled":          {},
+	"is_approved":         {},
+	"is_client_redacted":  {},
+	"size_bytes":          {},
+	"port":                {},
+	"attempt_count":       {},
+	"version":             {},
 }
 
 var (
-	bearerPattern = regexp.MustCompile(`(?i)\b(bearer)\s+[a-z0-9\-._~+/]+=*`)
-	jwtPattern    = regexp.MustCompile(`\beyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\b`)
-	dsnPassPat    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^:/\s@]+:)([^@\s]+)(@)`)
-	patPattern    = regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,})\b`)
+	// Only compact identifier/enum/hostname/version tokens are allowed (no whitespace or free text).
+	safeTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+	jwtPattern       = regexp.MustCompile(`eyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{8,}`)
+	patPattern       = regexp.MustCompile(`(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,})`)
 )
 
-// RedactMetadata returns a sanitized deep copy of metadata safe for persistence in audit_logs.
+// RedactMetadata returns a sanitized copy containing only allowlisted keys and known-safe primitive values.
+// Unknown keys, free-text strings, nested maps/slices, structs, and arbitrary types are never persisted or stringified.
 func RedactMetadata(input map[string]any) map[string]any {
-	if len(input) == 0 {
-		return map[string]any{}
-	}
-	return redactMap(input, 0)
-}
-
-func redactMap(input map[string]any, depth int) map[string]any {
-	if depth >= maxRedactDepth {
-		return map[string]any{"_truncated": redactedPlaceholder}
-	}
-	out := make(map[string]any, len(input))
-	for k, v := range input {
-		if isSensitiveKey(k) {
-			out[k] = redactedPlaceholder
+	out := make(map[string]any)
+	for rawKey, rawVal := range input {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		if _, ok := allowedMetadataKeys[key]; !ok {
 			continue
 		}
-		out[k] = redactValue(v, depth+1)
+		if rawVal == nil {
+			out[key] = nil
+			continue
+		}
+		out[key] = sanitizeAllowedValue(rawVal)
 	}
 	return out
 }
 
-func redactValue(v any, depth int) any {
-	if v == nil {
-		return nil
-	}
-	if depth >= maxRedactDepth {
+func sanitizeAllowedValue(v any) any {
+	switch val := v.(type) {
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		return val
+	case float32:
+		if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+			return redactedPlaceholder
+		}
+		return val
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return redactedPlaceholder
+		}
+		return val
+	case string:
+		trimmed := strings.TrimSpace(val)
+		if trimmed == "" || len(trimmed) > maxSafeTokenLen {
+			return redactedPlaceholder
+		}
+		if !safeTokenPattern.MatchString(trimmed) || jwtPattern.MatchString(trimmed) || patPattern.MatchString(trimmed) {
+			return redactedPlaceholder
+		}
+		return trimmed
+	default:
+		// Never stringify unknown types (typed maps, slices, structs, pointers, errors).
 		return redactedPlaceholder
 	}
-	switch val := v.(type) {
-	case map[string]any:
-		return redactMap(val, depth)
-	case []any:
-		out := make([]any, len(val))
-		for i, item := range val {
-			out[i] = redactValue(item, depth+1)
-		}
-		return out
-	case []string:
-		out := make([]string, len(val))
-		for i, item := range val {
-			out[i] = redactString(item)
-		}
-		return out
-	case string:
-		return redactString(val)
-	case bool, int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64,
-		float32, float64:
-		return val
-	default:
-		return redactString(fmt.Sprint(val))
-	}
-}
-
-func redactString(raw string) string {
-	s := bearerPattern.ReplaceAllString(raw, "$1 "+redactedPlaceholder)
-	s = jwtPattern.ReplaceAllString(s, redactedPlaceholder)
-	s = dsnPassPat.ReplaceAllString(s, "${1}"+redactedPlaceholder+"${3}")
-	s = patPattern.ReplaceAllString(s, redactedPlaceholder)
-	if len([]rune(s)) > maxStringLen {
-		return string([]rune(s)[:maxStringLen]) + "...[truncated]"
-	}
-	return s
-}
-
-func isSensitiveKey(key string) bool {
-	normalized := strings.ToLower(key)
-	normalized = strings.ReplaceAll(normalized, "_", "")
-	normalized = strings.ReplaceAll(normalized, "-", "")
-	normalized = strings.ReplaceAll(normalized, ".", "")
-	normalized = strings.ReplaceAll(normalized, " ", "")
-	for _, token := range sensitiveKeyTokens {
-		if strings.Contains(normalized, token) {
-			return true
-		}
-	}
-	return false
 }

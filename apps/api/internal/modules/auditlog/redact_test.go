@@ -1,89 +1,83 @@
 package auditlog
 
 import (
+	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
 
-func TestRedactMetadata(t *testing.T) {
+type syntheticStruct struct {
+	Secret string
+}
+
+func TestRedactMetadataAllowlist(t *testing.T) {
 	rawJWT := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
 	input := map[string]any{
-		"hostname":    "example.ac.id",
-		"DB_PASSWORD": "super-secret-password",
-		"app_key":     "base64:secretappkey",
-		"X-Api-Key":   "abc123",
-		"nested": map[string]any{
-			"refresh_token": "tok-123",
-			"safe_flag":     true,
-			"message":       "Authorization: Bearer my-live-token",
-			"dsn":           "postgres://admin:p4ss@db:5432/kedavra",
-			"note":          "raw jwt " + rawJWT,
-			"gh_note":       "leaked ghp_1234567890abcdefghijklmnop",
-		},
-		"items": []any{
-			map[string]any{"cookie": "session=xyz", "status": 200},
-			"postgres://user:secretpass@localhost:5432/app",
-		},
-		"long_text": strings.Repeat("a", maxStringLen+50),
+		"hostname":     "app.example.ac.id",
+		"method":       "dns_txt",
+		"health_score": 88,
+		"is_approved":  true,
+		"count":        3,
+		"unknown_key":  "SYNTHETIC_UNKNOWN_KEY_SECRET",
+		"note":         "free text SYNTHETIC_FREE_TEXT_SECRET",
+		"typed_map":    map[string]string{"password": "SYNTHETIC_TYPED_MAP_SECRET"},
+		"struct_val":   syntheticStruct{Secret: "SYNTHETIC_STRUCT_SECRET"},
+		"target_host":  map[string]string{"token": "SYNTHETIC_ALLOWED_KEY_TYPED_MAP_SECRET"},
+		"rule_code":    "free text SYNTHETIC_ALLOWED_KEY_FREE_TEXT",
+		"version":      "ghp_1234567890abcdefghijklmnop",
+		"provider":     rawJWT,
+		"check_key":    "postgres://admin:SYNTHETIC_DSN_PASS@db:5432/kedavra",
+		"duration_ms":  math.NaN(),
 	}
 
 	got := RedactMetadata(input)
-
-	// Verify safe fields preserved
-	if got["hostname"] != "example.ac.id" {
-		t.Fatalf("hostname changed: %v", got["hostname"])
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
 	}
-	// Verify sensitive keys redacted
-	for _, key := range []string{"DB_PASSWORD", "app_key", "X-Api-Key"} {
-		if got[key] != redactedPlaceholder {
-			t.Errorf("key %s not redacted: %v", key, got[key])
+	raw := string(encoded)
+
+	// Safe allowlisted fields preserved
+	if got["hostname"] != "app.example.ac.id" || got["method"] != "dns_txt" || got["health_score"] != 88 || got["is_approved"] != true || got["count"] != 3 {
+		t.Fatalf("safe allowlisted fields not preserved: %#v", got)
+	}
+	// Unknown keys dropped completely
+	for _, dropped := range []string{"unknown_key", "note", "typed_map", "struct_val"} {
+		if _, exists := got[dropped]; exists {
+			t.Errorf("unknown key %q must be dropped, got %v", dropped, got[dropped])
 		}
 	}
-	nested := got["nested"].(map[string]any)
-	if nested["refresh_token"] != redactedPlaceholder {
-		t.Errorf("nested refresh_token not redacted: %v", nested["refresh_token"])
+	// Disallowed values on allowlisted keys redacted
+	for _, key := range []string{"target_host", "rule_code", "version", "provider", "check_key", "duration_ms"} {
+		if got[key] != redactedPlaceholder {
+			t.Errorf("allowlisted key %q expected %s, got %#v", key, redactedPlaceholder, got[key])
+		}
 	}
-	if nested["dsn"] != redactedPlaceholder {
-		t.Errorf("nested dsn not redacted: %v", nested["dsn"])
-	}
-	if nested["safe_flag"] != true {
-		t.Errorf("safe_flag changed: %v", nested["safe_flag"])
-	}
-	if strings.Contains(nested["message"].(string), "my-live-token") {
-		t.Errorf("bearer token leaked: %v", nested["message"])
-	}
-	if strings.Contains(nested["note"].(string), rawJWT) {
-		t.Errorf("JWT leaked: %v", nested["note"])
-	}
-	if strings.Contains(nested["gh_note"].(string), "ghp_1234567890") {
-		t.Errorf("PAT leaked: %v", nested["gh_note"])
-	}
-	items := got["items"].([]any)
-	if items[0].(map[string]any)["cookie"] != redactedPlaceholder {
-		t.Errorf("slice cookie not redacted: %v", items[0])
-	}
-	if strings.Contains(items[1].(string), "secretpass") {
-		t.Errorf("slice DSN password leaked: %v", items[1])
-	}
-	if !strings.HasSuffix(got["long_text"].(string), "...[truncated]") {
-		t.Errorf("long_text not truncated")
-	}
-	// Verify original input map was not mutated
-	if input["DB_PASSWORD"] != "super-secret-password" {
-		t.Errorf("original input map mutated")
+	// Zero synthetic secrets appear anywhere in serialized payload
+	for _, forbidden := range []string{
+		"SYNTHETIC_UNKNOWN_KEY_SECRET",
+		"SYNTHETIC_FREE_TEXT_SECRET",
+		"SYNTHETIC_TYPED_MAP_SECRET",
+		"SYNTHETIC_STRUCT_SECRET",
+		"SYNTHETIC_ALLOWED_KEY_TYPED_MAP_SECRET",
+		"SYNTHETIC_ALLOWED_KEY_FREE_TEXT",
+		"SYNTHETIC_DSN_PASS",
+		"ghp_1234567890",
+		rawJWT,
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Errorf("forbidden value %q leaked in metadata: %s", forbidden, raw)
+		}
 	}
 }
 
-func TestRedactMetadataEmptyAndDeep(t *testing.T) {
+func TestRedactMetadataEmptyAndNil(t *testing.T) {
 	if len(RedactMetadata(nil)) != 0 {
 		t.Fatal("expected empty map for nil input")
 	}
-	deep := map[string]any{"leaf": "ok"}
-	for i := 0; i < maxRedactDepth+3; i++ {
-		deep = map[string]any{"next": deep}
-	}
-	res := RedactMetadata(deep)
-	if res == nil {
-		t.Fatal("expected non-nil redacted map")
+	got := RedactMetadata(map[string]any{"hostname": nil})
+	if val, ok := got["hostname"]; !ok || val != nil {
+		t.Fatalf("expected nil preserved for allowlisted key, got %#v", got)
 	}
 }

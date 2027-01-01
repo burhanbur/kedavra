@@ -16,10 +16,11 @@ import (
 )
 
 type fakeStore struct {
-	created []AuditLog
-	rows    []AuditLog
-	total   int64
-	filter  ListFilter
+	listCalled bool
+	created    []AuditLog
+	rows       []AuditLog
+	total      int64
+	filter     ListFilter
 }
 
 func (f *fakeStore) Create(_ context.Context, entry AuditLog) error {
@@ -28,6 +29,7 @@ func (f *fakeStore) Create(_ context.Context, entry AuditLog) error {
 }
 
 func (f *fakeStore) List(_ context.Context, _ pagination.Params, filter ListFilter) ([]AuditLog, int64, error) {
+	f.listCalled = true
 	f.filter = filter
 	return f.rows, f.total, nil
 }
@@ -45,9 +47,12 @@ func TestServiceRecordRedactsSecrets(t *testing.T) {
 		ResourceID:   &resID,
 		IPAddress:    "203.0.113.10",
 		Metadata: map[string]any{
-			"method":   "dns_txt",
-			"password": "should-never-be-stored",
-			"token":    "raw-token-value",
+			"method":    "dns_txt",
+			"password":  "should-never-be-stored",
+			"token":     "raw-token-value",
+			"typed_map": map[string]string{"secret": "SYNTHETIC_TYPED_MAP_STORE_SECRET"},
+			"hostname":  "note with SYNTHETIC_FREE_TEXT_STORE_SECRET",
+			"role_code": map[string]string{"api_key": "SYNTHETIC_ALLOWED_TYPED_MAP_STORE_SECRET"},
 		},
 	})
 	if err != nil {
@@ -61,15 +66,29 @@ func TestServiceRecordRedactsSecrets(t *testing.T) {
 		t.Fatal("expected generated UUIDv7")
 	}
 	rawMeta := string(saved.Metadata)
-	if strings.Contains(rawMeta, "should-never-be-stored") || strings.Contains(rawMeta, "raw-token-value") {
-		t.Fatalf("secret leaked in persisted metadata: %s", rawMeta)
+	for _, forbidden := range []string{
+		"should-never-be-stored",
+		"raw-token-value",
+		"SYNTHETIC_TYPED_MAP_STORE_SECRET",
+		"SYNTHETIC_FREE_TEXT_STORE_SECRET",
+		"SYNTHETIC_ALLOWED_TYPED_MAP_STORE_SECRET",
+	} {
+		if strings.Contains(rawMeta, forbidden) {
+			t.Fatalf("secret %q leaked in persisted metadata: %s", forbidden, rawMeta)
+		}
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(saved.Metadata, &decoded); err != nil {
 		t.Fatalf("invalid metadata json: %v", err)
 	}
-	if decoded["method"] != "dns_txt" || decoded["password"] != redactedPlaceholder {
-		t.Fatalf("unexpected redacted metadata: %v", decoded)
+	if decoded["method"] != "dns_txt" || decoded["hostname"] != redactedPlaceholder || decoded["role_code"] != redactedPlaceholder {
+		t.Fatalf("unexpected sanitized metadata: %v", decoded)
+	}
+	if _, exists := decoded["password"]; exists {
+		t.Fatalf("unknown key password must be dropped: %v", decoded)
+	}
+	if _, exists := decoded["typed_map"]; exists {
+		t.Fatalf("unknown key typed_map must be dropped: %v", decoded)
 	}
 }
 
@@ -142,6 +161,32 @@ func TestHandlerListValidationAndRBAC(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d", resp.StatusCode)
+	}
+
+	allow = true
+	// Offset overflow must return 400 before calling store.List
+	store.listCalled = false
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs?page=9223372036854775807&per_page=100", nil)
+	resp, err = app.Test(req)
+	if err != nil {
+		t.Fatalf("app.Test offset overflow: %v", err)
+	}
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for offset overflow, got %d", resp.StatusCode)
+	}
+	if store.listCalled {
+		t.Fatal("store.List must not be called on offset overflow")
+	}
+
+	// Normal pagination still works
+	store.listCalled = false
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs?page=2&per_page=10", nil)
+	resp, err = app.Test(req)
+	if err != nil {
+		t.Fatalf("app.Test normal pagination: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || !store.listCalled {
+		t.Fatalf("expected 200 and store.List called for normal pagination, got %d / %v", resp.StatusCode, store.listCalled)
 	}
 
 	// Allowed valid query
