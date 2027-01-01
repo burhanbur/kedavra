@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -173,12 +174,28 @@ func (ReachabilityCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 			Details: json.RawMessage(`{}`),
 		}
 	}
-	resp, err := input.Client.Get(ctx, input.ScanRun.TargetURL)
+	fetchCtx := safefetch.WithRedirectPolicy(ctx, safefetch.RedirectPolicy{
+		SameOriginOnly: true,
+	})
+	resp, err := input.Client.Get(fetchCtx, input.ScanRun.TargetURL)
 	if err != nil {
+		summary := "Target belum dapat dijangkau melalui pemeriksaan aman."
+		if isCrossOriginErr(err) {
+			summary = "Redirect lintas origin ditolak oleh kebijakan keamanan scan."
+		}
 		return CheckResult{
 			Status:  CheckStatusError,
-			Summary: "Target belum dapat dijangkau melalui pemeriksaan aman.",
+			Summary: summary,
 			Details: json.RawMessage(`{}`),
+		}
+	}
+	if expected, pErr := url.ParseRequestURI(input.ScanRun.TargetURL); pErr == nil {
+		if finalParsed, fErr := url.ParseRequestURI(resp.FinalURL); fErr != nil || !safefetch.SameOrigin(expected, finalParsed) {
+			return CheckResult{
+				Status:  CheckStatusError,
+				Summary: "Redirect lintas origin ditolak oleh kebijakan keamanan scan.",
+				Details: json.RawMessage(`{}`),
+			}
 		}
 	}
 	details, _ := json.Marshal(map[string]any{
@@ -198,4 +215,8 @@ func (ReachabilityCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 		Details:    json.RawMessage(details),
 		ResolvedIP: resp.RemoteIP,
 	}
+}
+
+func isCrossOriginErr(err error) bool {
+	return errors.Is(err, safefetch.ErrCrossOriginRedirect)
 }

@@ -6,8 +6,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -228,5 +233,282 @@ func TestEngineIntegrationLifecycleAutoResolveCancelAndLabFixture(t *testing.T) 
 	detail5, err := liveSvc.Get(ctx, run5.ID.String())
 	if err != nil || detail5.Status != RunStatusFailed {
 		t.Fatalf("expected run5 status failed, got %+v err=%v", detail5, err)
+	}
+}
+
+type failingDispatcher struct {
+	cancelFn context.CancelFunc
+	err      error
+}
+
+func (d *failingDispatcher) Dispatch(_ context.Context, _ string, _ any) (string, error) {
+	if d.cancelFn != nil {
+		d.cancelFn()
+	}
+	return "", d.err
+}
+
+type blockingCheck struct {
+	key     string
+	entered chan struct{}
+	release chan struct{}
+	result  CheckResult
+}
+
+func (c *blockingCheck) Key() string                   { return c.key }
+func (c *blockingCheck) SupportsProfile(_ string) bool { return true }
+func (c *blockingCheck) Run(_ context.Context, _ CheckInput) CheckResult {
+	close(c.entered)
+	<-c.release
+	return c.result
+}
+
+func TestEngineIntegrationRedirectDispatchRetriesAndMidRunGuards(t *testing.T) {
+	db := openIntegrationPostgres(t)
+	ctx := context.Background()
+	repo := NewRepository(db)
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	ownerID, _ := uuid.NewV7()
+	assetID, _ := uuid.NewV7()
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO users (id, username, email, password_hash, name, is_active) VALUES (?, ?, ?, ?, ?, true)",
+		ownerID, "blk_"+suffix, "blk_"+suffix+"@example.test", "test-hash", "Engine Blocker Test",
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	var hitsB atomic.Int32
+	fixtureB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitsB.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fixtureB.Close()
+	fixtureA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, fixtureB.URL+"/", http.StatusFound)
+	}))
+	defer fixtureA.Close()
+	pA, _ := url.Parse(fixtureA.URL)
+	pB, _ := url.Parse(fixtureB.URL)
+
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, health_score, owner_id) VALUES (?, ?, ?, '127.0.0.1', 'lab', 'other', 'nginx', 'medium', 'unverified', 77, ?)",
+		assetID, "Redirect Lab", fixtureA.URL, ownerID,
+	).Error; err != nil {
+		t.Fatalf("insert asset: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = db.Exec("DELETE FROM audit_logs WHERE resource_id = ?", assetID)
+		_ = db.Exec("DELETE FROM assets WHERE id = ?", assetID)
+		_ = db.Exec("DELETE FROM users WHERE id = ?", ownerID)
+	})
+
+	labClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout:         3 * time.Second,
+		MaxBodyBytes:    64 * 1024,
+		MaxRedirects:    5,
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{pA.Host, pB.Host},
+		Environment:     "test",
+	})
+	if err != nil {
+		t.Fatalf("lab client: %v", err)
+	}
+	policy := ScanPolicy{
+		Environment:     "test",
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{pA.Host, pB.Host},
+	}
+
+	// Blocker 1: Worker Execute enforces SameOriginOnly -> fixtureB NEVER contacted
+	disp := &fakeDispatcher{}
+	redirectSvc := NewService(repo, auditSvc, disp, labClient, []ScannerCheck{ReachabilityCheck{}}, policy, logger)
+	r1, err := redirectSvc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger r1: %v", err)
+	}
+	if err := redirectSvc.Execute(ctx, r1.ID); err != nil {
+		t.Fatalf("Execute r1: %v", err)
+	}
+	d1, err := redirectSvc.Get(ctx, r1.ID.String())
+	if err != nil || len(d1.Checks) != 1 || d1.Checks[0].Status != CheckStatusError {
+		t.Fatalf("expected reachability error on cross-origin redirect, got %+v err=%v", d1, err)
+	}
+	if hitsB.Load() != 0 {
+		t.Fatalf("fixtureB was contacted %d times, want 0", hitsB.Load())
+	}
+
+	// Blocker 2b: MarkScanRunFailed must NOT overwrite completed terminal status
+	if err := repo.MarkScanRunFailed(ctx, r1.ID, "should not overwrite", time.Now().UTC()); err != nil {
+		t.Fatalf("MarkScanRunFailed completed: %v", err)
+	}
+	if after, _ := repo.GetScanRunByID(ctx, r1.ID); after.Status != RunStatusCompleted {
+		t.Fatalf("terminal completed status overwritten: got %q", after.Status)
+	}
+
+	// Blocker 2a: Dispatch failure with already-cancelled request ctx still marks run failed (not stuck queued)
+	reqCtx, cancelReq := context.WithCancel(ctx)
+	failDispSvc := NewService(repo, auditSvc, &failingDispatcher{cancelFn: cancelReq, err: errors.New("redis down")}, labClient, nil, policy, logger)
+	if _, err := failDispSvc.Trigger(reqCtx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1"); err == nil {
+		t.Fatal("expected dispatch failure error")
+	}
+	var stuckCount int64
+	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM scan_runs WHERE asset_id = ? AND status = 'queued'", assetID).Scan(&stuckCount).Error; err != nil || stuckCount != 0 {
+		t.Fatalf("expected 0 stuck queued runs after dispatch failure, got %d err=%v", stuckCount, err)
+	}
+
+	// Blocker 2c: Exhausted retry in WorkerHandler marks running run as failed using detached context
+	rRetry, err := redirectSvc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger rRetry: %v", err)
+	}
+	if err := db.WithContext(ctx).Exec("UPDATE scan_runs SET status = 'running' WHERE id = ?", rRetry.ID).Error; err != nil {
+		t.Fatalf("mark running: %v", err)
+	}
+	retrySvc := NewService(repo, auditSvc, disp, labClient, nil, policy, logger)
+	retrySvc.isFinalAttempt = func(_ context.Context, _ error) bool { return true }
+	deadCtx, cancelDead := context.WithCancel(ctx)
+	cancelDead()
+	payload, _ := json.Marshal(JobPayload{ScanRunID: rRetry.ID.String()})
+	if err := retrySvc.WorkerHandler()(deadCtx, asynq.NewTask(TaskScanRun, payload)); err == nil {
+		t.Fatal("expected WorkerHandler error on cancelled ctx")
+	}
+	if after, _ := repo.GetScanRunByID(ctx, rRetry.ID); after.Status != RunStatusFailed {
+		t.Fatalf("expected exhausted retry run marked failed, got %q", after.Status)
+	}
+
+	// Seed existing open automated finding linked to midrun_check to verify it is NOT auto-resolved on cancel/target change
+	seedRun, err := redirectSvc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger seedRun: %v", err)
+	}
+	aff := fixtureA.URL + "/"
+	preFinding, _, err := repo.UpsertFindingAndOccurrence(ctx, UpsertFindingInput{
+		AssetID:          assetID,
+		ScanRunID:        seedRun.ID,
+		CheckKey:         "midrun_check",
+		RuleCode:         "PRE_EXISTING_CSP",
+		Category:         "headers",
+		Severity:         SeverityHigh,
+		Source:           SourceAutomated,
+		DetectionMode:    ModeBlackBox,
+		Title:            "Pre-existing issue",
+		SummaryPlain:     "s",
+		ImpactPlain:      "i",
+		RemediationSteps: "r",
+		AffectedURL:      &aff,
+		Location:         "/",
+		EvidenceRedacted: json.RawMessage(`{}`),
+		DetectedAt:       time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("seed preFinding: %v", err)
+	}
+	if err := db.WithContext(ctx).Exec("UPDATE scan_runs SET status = 'completed' WHERE id = ?", seedRun.ID).Error; err != nil {
+		t.Fatalf("complete seedRun: %v", err)
+	}
+
+	// Blocker 3a: Cancel while check is running -> NO check row, NO new finding, NO auto-resolve
+	blkCancel := &blockingCheck{
+		key:     "midrun_check",
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		result: CheckResult{
+			Status:  CheckStatusPassed,
+			Summary: "would auto-resolve",
+			Details: json.RawMessage(`{}`),
+			Findings: []FindingCandidate{{
+				RuleCode: "SHOULD_NOT_SAVE_CANCEL", Category: "headers", Severity: SeverityMedium,
+				Title: "x", SummaryPlain: "s", ImpactPlain: "i", RemediationSteps: "r",
+				Location: "/cancel", EvidenceRedacted: json.RawMessage(`{}`),
+			}},
+		},
+	}
+	cancelSvc := NewService(repo, auditSvc, disp, labClient, []ScannerCheck{blkCancel}, policy, logger)
+	rCancel, err := cancelSvc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger rCancel: %v", err)
+	}
+	var wg sync.WaitGroup
+	var execErr error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		execErr = cancelSvc.Execute(ctx, rCancel.ID)
+	}()
+	<-blkCancel.entered
+	if _, err := cancelSvc.Cancel(ctx, rCancel.ID.String(), ownerID, "127.0.0.1"); err != nil {
+		close(blkCancel.release)
+		wg.Wait()
+		t.Fatalf("Cancel mid-run: %v", err)
+	}
+	close(blkCancel.release)
+	wg.Wait()
+	if execErr != nil {
+		t.Fatalf("expected nil after mid-run cancel, got %v", execErr)
+	}
+	if checks, _ := repo.ListScanChecksByRun(ctx, rCancel.ID); len(checks) != 0 {
+		t.Fatalf("cancelled run must not persist scan_checks, got %d", len(checks))
+	}
+	var badCnt int64
+	_ = db.WithContext(ctx).Raw("SELECT count(*) FROM findings WHERE asset_id = ? AND rule_code = 'SHOULD_NOT_SAVE_CANCEL'", assetID).Scan(&badCnt)
+	var preStatus string
+	_ = db.WithContext(ctx).Raw("SELECT status FROM findings WHERE id = ?", preFinding.ID).Scan(&preStatus)
+	if badCnt != 0 || preStatus != FindingStatusOpen {
+		t.Fatalf("mid-run cancel mutated findings: badCnt=%d preStatus=%q", badCnt, preStatus)
+	}
+
+	// Blocker 3b: Target URL changed while check is running -> NO check row, NO new finding, NO auto-resolve, health_score unchanged
+	blkTarget := &blockingCheck{
+		key:     "midrun_check",
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		result: CheckResult{
+			Status:  CheckStatusPassed,
+			Summary: "would auto-resolve",
+			Details: json.RawMessage(`{}`),
+			Findings: []FindingCandidate{{
+				RuleCode: "SHOULD_NOT_SAVE_TARGET", Category: "headers", Severity: SeverityMedium,
+				Title: "x", SummaryPlain: "s", ImpactPlain: "i", RemediationSteps: "r",
+				Location: "/target", EvidenceRedacted: json.RawMessage(`{}`),
+			}},
+		},
+	}
+	targetSvc := NewService(repo, auditSvc, disp, labClient, []ScannerCheck{blkTarget}, policy, logger)
+	rTarget, err := targetSvc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger rTarget: %v", err)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		execErr = targetSvc.Execute(ctx, rTarget.ID)
+	}()
+	<-blkTarget.entered
+	if err := db.WithContext(ctx).Exec("UPDATE assets SET base_url = ?, health_score = 77 WHERE id = ?", fixtureB.URL, assetID).Error; err != nil {
+		close(blkTarget.release)
+		wg.Wait()
+		t.Fatalf("mutate target mid-run: %v", err)
+	}
+	close(blkTarget.release)
+	wg.Wait()
+	if !errors.Is(execErr, asynq.SkipRetry) {
+		t.Fatalf("expected SkipRetry on mid-run target change, got %v", execErr)
+	}
+	if after, _ := repo.GetScanRunByID(ctx, rTarget.ID); after.Status != RunStatusFailed {
+		t.Fatalf("expected rTarget failed, got %q", after.Status)
+	}
+	if checks, _ := repo.ListScanChecksByRun(ctx, rTarget.ID); len(checks) != 0 {
+		t.Fatalf("invalidated target run must not persist scan_checks, got %d", len(checks))
+	}
+	_ = db.WithContext(ctx).Raw("SELECT count(*) FROM findings WHERE asset_id = ? AND rule_code = 'SHOULD_NOT_SAVE_TARGET'", assetID).Scan(&badCnt)
+	_ = db.WithContext(ctx).Raw("SELECT status FROM findings WHERE id = ?", preFinding.ID).Scan(&preStatus)
+	var healthScore int
+	_ = db.WithContext(ctx).Raw("SELECT health_score FROM assets WHERE id = ?", assetID).Scan(&healthScore)
+	if badCnt != 0 || preStatus != FindingStatusOpen || healthScore != 77 {
+		t.Fatalf("mid-run target change mutated findings/health: badCnt=%d preStatus=%q score=%d", badCnt, preStatus, healthScore)
 	}
 }

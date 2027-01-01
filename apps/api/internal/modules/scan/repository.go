@@ -54,19 +54,21 @@ func (r *Repository) GetScanRunByID(ctx context.Context, id uuid.UUID) (ScanRun,
 }
 
 func (r *Repository) UpdateScanRun(ctx context.Context, run ScanRun) error {
-	result := r.db.WithContext(ctx).Model(&ScanRun{}).Where("id = ?", run.ID).Updates(map[string]any{
-		"status":         run.Status,
-		"resolved_ip":    run.ResolvedIP,
-		"health_score":   run.HealthScore,
-		"critical_count": run.CriticalCount,
-		"high_count":     run.HighCount,
-		"medium_count":   run.MediumCount,
-		"low_count":      run.LowCount,
-		"info_count":     run.InfoCount,
-		"error_message":  run.ErrorMessage,
-		"started_at":     run.StartedAt,
-		"finished_at":    run.FinishedAt,
-	})
+	result := r.db.WithContext(ctx).Model(&ScanRun{}).
+		Where("id = ? AND status IN ?", run.ID, []string{RunStatusQueued, RunStatusRunning}).
+		Updates(map[string]any{
+			"status":         run.Status,
+			"resolved_ip":    run.ResolvedIP,
+			"health_score":   run.HealthScore,
+			"critical_count": run.CriticalCount,
+			"high_count":     run.HighCount,
+			"medium_count":   run.MediumCount,
+			"low_count":      run.LowCount,
+			"info_count":     run.InfoCount,
+			"error_message":  run.ErrorMessage,
+			"started_at":     run.StartedAt,
+			"finished_at":    run.FinishedAt,
+		})
 	if result.Error != nil {
 		return fmt.Errorf("update scan run: %w", result.Error)
 	}
@@ -130,6 +132,21 @@ func (r *Repository) UpsertFindingAndOccurrence(ctx context.Context, input Upser
 	var createdNewFinding bool
 
 	err := r.WithinTx(ctx, func(txRepo *Repository) error {
+		var innerErr error
+		canonical, createdNewFinding, innerErr = txRepo.upsertFindingAndOccurrence(ctx, input)
+		return innerErr
+	})
+	if err != nil {
+		return Finding{}, false, err
+	}
+	return canonical, createdNewFinding, nil
+}
+
+func (r *Repository) upsertFindingAndOccurrence(ctx context.Context, input UpsertFindingInput) (Finding, bool, error) {
+	txRepo := r
+	var canonical Finding
+	var createdNewFinding bool
+	err := func() error {
 		now := input.DetectedAt.UTC()
 		if now.IsZero() {
 			now = time.Now().UTC()
@@ -256,7 +273,7 @@ func (r *Repository) UpsertFindingAndOccurrence(ctx context.Context, input Upser
 			}
 		}
 		return nil
-	})
+	}()
 	if err != nil {
 		return Finding{}, false, err
 	}
@@ -466,12 +483,16 @@ func (r *Repository) ListScanChecksByRun(ctx context.Context, runID uuid.UUID) (
 	return rows, nil
 }
 
+// MarkScanRunFailed transitions only non-terminal runs (queued/running) to failed,
+// never overwriting completed, cancelled, or already-failed states.
 func (r *Repository) MarkScanRunFailed(ctx context.Context, id uuid.UUID, message string, finishedAt time.Time) error {
-	return r.db.WithContext(ctx).Model(&ScanRun{}).Where("id = ?", id).Updates(map[string]any{
-		"status":        RunStatusFailed,
-		"error_message": message,
-		"finished_at":   finishedAt,
-	}).Error
+	return r.db.WithContext(ctx).Model(&ScanRun{}).
+		Where("id = ? AND status IN ?", id, []string{RunStatusQueued, RunStatusRunning}).
+		Updates(map[string]any{
+			"status":        RunStatusFailed,
+			"error_message": message,
+			"finished_at":   finishedAt,
+		}).Error
 }
 
 func (r *Repository) MarkScanRunCancelled(ctx context.Context, id uuid.UUID, message string, finishedAt time.Time) error {

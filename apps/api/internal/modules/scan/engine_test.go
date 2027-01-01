@@ -7,11 +7,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	httpprincipal "github.com/bmafazi/kedavra/apps/api/internal/http/principal"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/apperror"
 	sharedvalidation "github.com/bmafazi/kedavra/apps/api/internal/shared/validation"
 	"github.com/gofiber/fiber/v2"
@@ -155,5 +159,54 @@ func TestHandlerValidationAndRBAC(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := app.Test(req); err != nil || resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("expected 422 for invalid profile, got %v / %v", resp, err)
+	}
+}
+
+func TestReachabilityCheckBlocksCrossOriginRedirect(t *testing.T) {
+	var hitsB atomic.Int32
+	fixtureB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitsB.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fixtureB.Close()
+
+	fixtureA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, fixtureB.URL+"/", http.StatusFound)
+	}))
+	defer fixtureA.Close()
+
+	pA, _ := url.Parse(fixtureA.URL)
+	pB, _ := url.Parse(fixtureB.URL)
+	client, err := safefetch.NewClient(safefetch.Config{
+		Timeout:         3 * time.Second,
+		MaxBodyBytes:    64 * 1024,
+		MaxRedirects:    5,
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{pA.Host, pB.Host},
+		Environment:     "test",
+	})
+	if err != nil {
+		t.Fatalf("safefetch client: %v", err)
+	}
+
+	res := ReachabilityCheck{}.Run(context.Background(), CheckInput{
+		Asset:   AssetTarget{ID: uuid.New(), BaseURL: fixtureA.URL, Hostname: pA.Hostname(), Environment: "lab"},
+		ScanRun: ScanRun{ID: uuid.New(), TargetURL: fixtureA.URL},
+		Client:  client,
+	})
+	if res.Status != CheckStatusError || !strings.Contains(res.Summary, "lintas origin") {
+		t.Fatalf("expected cross-origin redirect error, got %+v", res)
+	}
+	if hitsB.Load() != 0 {
+		t.Fatalf("expected fixtureB never contacted (0 hits), got %d", hitsB.Load())
+	}
+}
+
+func TestDefaultIsFinalAttempt(t *testing.T) {
+	if !defaultIsFinalAttempt(context.Background(), asynq.SkipRetry) {
+		t.Fatal("expected SkipRetry treated as final attempt")
+	}
+	if defaultIsFinalAttempt(context.Background(), errors.New("transient")) {
+		t.Fatal("expected unknown retry count error not treated as final attempt")
 	}
 }

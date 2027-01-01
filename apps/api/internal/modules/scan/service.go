@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/apperror"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/pagination"
 	"github.com/google/uuid"
@@ -18,7 +19,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const perCheckTimeout = 20 * time.Second
+const (
+	perCheckTimeout = 20 * time.Second
+	cleanupTimeout  = 5 * time.Second
+)
 
 type Dispatcher interface {
 	Dispatch(ctx context.Context, taskType string, payload any) (string, error)
@@ -30,14 +34,15 @@ type auditRecorder interface {
 
 // Service manages HTTP scan triggers, listing, cancellation, and worker execution.
 type Service struct {
-	repo       *Repository
-	audit      auditRecorder
-	dispatcher Dispatcher
-	client     HTTPFetcher
-	checks     []ScannerCheck
-	policy     ScanPolicy
-	logger     *slog.Logger
-	now        func() time.Time
+	repo           *Repository
+	audit          auditRecorder
+	dispatcher     Dispatcher
+	client         HTTPFetcher
+	checks         []ScannerCheck
+	policy         ScanPolicy
+	logger         *slog.Logger
+	now            func() time.Time
+	isFinalAttempt func(ctx context.Context, err error) bool
 }
 
 func NewService(
@@ -53,14 +58,15 @@ func NewService(
 		logger = slog.Default()
 	}
 	return &Service{
-		repo:       repo,
-		audit:      audit,
-		dispatcher: dispatcher,
-		client:     client,
-		checks:     checks,
-		policy:     policy,
-		logger:     logger,
-		now:        func() time.Time { return time.Now().UTC() },
+		repo:           repo,
+		audit:          audit,
+		dispatcher:     dispatcher,
+		client:         client,
+		checks:         checks,
+		policy:         policy,
+		logger:         logger,
+		now:            func() time.Time { return time.Now().UTC() },
+		isFinalAttempt: defaultIsFinalAttempt,
 	}
 }
 
@@ -134,8 +140,7 @@ func (s *Service) Trigger(ctx context.Context, rawAssetID string, req TriggerSca
 
 	if _, dispErr := s.dispatcher.Dispatch(ctx, TaskScanRun, JobPayload{ScanRunID: created.ID.String()}); dispErr != nil {
 		msg := "Gagal memasukkan job scan ke antrean worker."
-		finished := s.now()
-		_ = s.repo.MarkScanRunFailed(ctx, created.ID, msg, finished)
+		s.markFailedDetached(ctx, created.ID, msg)
 		return RunResponse{}, apperror.New(http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", msg, nil)
 	}
 
@@ -225,7 +230,11 @@ func (s *Service) WorkerHandler() asynq.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("invalid scan_run_id: %w", asynq.SkipRetry)
 		}
-		return s.Execute(ctx, runID)
+		err = s.Execute(ctx, runID)
+		if err != nil && s.isFinalAttempt(ctx, err) {
+			s.markFailedDetached(ctx, runID, "Scan gagal setelah batas percobaan ulang habis.")
+		}
+		return err
 	}
 }
 
@@ -305,11 +314,89 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 
 		start := time.Now()
 		checkCtx, cancel := context.WithTimeout(ctx, perCheckTimeout)
+		checkCtx = safefetch.WithRedirectPolicy(checkCtx, safefetch.RedirectPolicy{SameOriginOnly: true})
 		res := chk.Run(checkCtx, CheckInput{Asset: asset, ScanRun: run, Client: s.client})
 		cancel()
 		durationMs := int(time.Since(start).Milliseconds())
 		if durationMs < 0 {
 			durationMs = 0
+		}
+
+		// Re-validate run status, target URL, and authorization inside a locked transaction
+		// before persisting check output or any finding/occurrence.
+		var aborted bool
+		var authFailMsg string
+		var checkFindingIDs []uuid.UUID
+		persistErr := s.repo.WithinTxWithDB(ctx, func(txRepo *Repository, _ *gorm.DB) error {
+			var ok bool
+			var txErr error
+			_, _, ok, authFailMsg, txErr = s.ensureRunValidTx(ctx, txRepo, asset.ID, run.ID)
+			if txErr != nil {
+				return txErr
+			}
+			if !ok {
+				aborted = true
+				return nil
+			}
+
+			checkID, idErr := uuid.NewV7()
+			if idErr != nil {
+				return fmt.Errorf("generate check ID: %w", idErr)
+			}
+			var summaryPtr *string
+			if res.Summary != "" {
+				sum := res.Summary
+				summaryPtr = &sum
+			}
+			if _, err := txRepo.UpsertScanCheck(ctx, ScanCheck{
+				ID:         checkID,
+				ScanRunID:  run.ID,
+				CheckKey:   chk.Key(),
+				Status:     res.Status,
+				DurationMs: durationMs,
+				Summary:    summaryPtr,
+				Details:    res.Details,
+				CreatedAt:  s.now(),
+			}); err != nil {
+				return err
+			}
+
+			for _, cand := range res.Findings {
+				finding, _, uErr := txRepo.upsertFindingAndOccurrence(ctx, UpsertFindingInput{
+					AssetID:          asset.ID,
+					ScanRunID:        run.ID,
+					CheckKey:         chk.Key(),
+					RuleCode:         cand.RuleCode,
+					Category:         cand.Category,
+					Severity:         cand.Severity,
+					Source:           SourceAutomated,
+					DetectionMode:    run.Mode,
+					Title:            cand.Title,
+					SummaryPlain:     cand.SummaryPlain,
+					ImpactPlain:      cand.ImpactPlain,
+					RemediationSteps: cand.RemediationSteps,
+					OWASPCategory:    cand.OWASPCategory,
+					CWEID:            cand.CWEID,
+					AffectedURL:      cand.AffectedURL,
+					Location:         cand.Location,
+					EvidenceRedacted: cand.EvidenceRedacted,
+					DetectedAt:       s.now(),
+				})
+				if uErr != nil {
+					return uErr
+				}
+				checkFindingIDs = append(checkFindingIDs, finding.ID)
+			}
+			return nil
+		})
+		if persistErr != nil {
+			return persistErr
+		}
+		if aborted {
+			if authFailMsg != "" {
+				return fmt.Errorf("scan invalidated during execution: %s: %w", authFailMsg, asynq.SkipRetry)
+			}
+			return nil
 		}
 
 		if resolvedIP == nil && res.ResolvedIP != "" {
@@ -319,71 +406,20 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 			}
 			resolvedIP = &ip
 		}
-
-		checkID, idErr := uuid.NewV7()
-		if idErr != nil {
-			return fmt.Errorf("generate check ID: %w", idErr)
-		}
-		var summaryPtr *string
-		if res.Summary != "" {
-			sum := res.Summary
-			summaryPtr = &sum
-		}
-		if _, err := s.repo.UpsertScanCheck(ctx, ScanCheck{
-			ID:         checkID,
-			ScanRunID:  run.ID,
-			CheckKey:   chk.Key(),
-			Status:     res.Status,
-			DurationMs: durationMs,
-			Summary:    summaryPtr,
-			Details:    res.Details,
-			CreatedAt:  s.now(),
-		}); err != nil {
-			return err
-		}
-
 		if res.Status == CheckStatusPassed || res.Status == CheckStatusWarning || res.Status == CheckStatusFailed {
 			completedCheckKeys = append(completedCheckKeys, chk.Key())
 		}
-
-		for _, cand := range res.Findings {
-			finding, _, uErr := s.repo.UpsertFindingAndOccurrence(ctx, UpsertFindingInput{
-				AssetID:          asset.ID,
-				ScanRunID:        run.ID,
-				CheckKey:         chk.Key(),
-				RuleCode:         cand.RuleCode,
-				Category:         cand.Category,
-				Severity:         cand.Severity,
-				Source:           SourceAutomated,
-				DetectionMode:    run.Mode,
-				Title:            cand.Title,
-				SummaryPlain:     cand.SummaryPlain,
-				ImpactPlain:      cand.ImpactPlain,
-				RemediationSteps: cand.RemediationSteps,
-				OWASPCategory:    cand.OWASPCategory,
-				CWEID:            cand.CWEID,
-				AffectedURL:      cand.AffectedURL,
-				Location:         cand.Location,
-				EvidenceRedacted: cand.EvidenceRedacted,
-				DetectedAt:       s.now(),
-			})
-			if uErr != nil {
-				return uErr
-			}
-			seenFindingIDs = append(seenFindingIDs, finding.ID)
-		}
+		seenFindingIDs = append(seenFindingIDs, checkFindingIDs...)
 	}
 
-	return s.repo.WithinTxWithDB(ctx, func(txRepo *Repository, tx *gorm.DB) error {
-		lockedAsset, txErr := txRepo.GetAssetForUpdate(ctx, asset.ID)
+	var finalAuthFailMsg string
+	commitErr := s.repo.WithinTxWithDB(ctx, func(txRepo *Repository, tx *gorm.DB) error {
+		lockedAsset, lockedRun, ok, failMsg, txErr := s.ensureRunValidTx(ctx, txRepo, asset.ID, run.ID)
 		if txErr != nil {
 			return txErr
 		}
-		lockedRun, txErr := txRepo.GetScanRunForUpdate(ctx, run.ID)
-		if txErr != nil {
-			return txErr
-		}
-		if lockedRun.Status == RunStatusCancelled {
+		if !ok {
+			finalAuthFailMsg = failMsg
 			return nil
 		}
 
@@ -424,6 +460,64 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 			"findings_count": counts.Critical + counts.High + counts.Medium + counts.Low + counts.Info,
 		})
 	})
+	if commitErr != nil {
+		return commitErr
+	}
+	if finalAuthFailMsg != "" {
+		return fmt.Errorf("scan invalidated before completion: %s: %w", finalAuthFailMsg, asynq.SkipRetry)
+	}
+	return nil
+}
+
+func (s *Service) ensureRunValidTx(ctx context.Context, txRepo *Repository, assetID, runID uuid.UUID) (AssetTarget, ScanRun, bool, string, error) {
+	lockedAsset, txErr := txRepo.GetAssetForUpdate(ctx, assetID)
+	if txErr != nil {
+		if errors.Is(txErr, ErrNotFound) {
+			msg := "Asset target sudah tidak ditemukan."
+			_ = txRepo.MarkScanRunFailed(ctx, runID, msg, s.now())
+			return AssetTarget{}, ScanRun{}, false, msg, nil
+		}
+		return AssetTarget{}, ScanRun{}, false, "", txErr
+	}
+	lockedRun, txErr := txRepo.GetScanRunForUpdate(ctx, runID)
+	if txErr != nil {
+		return AssetTarget{}, ScanRun{}, false, "", txErr
+	}
+	if lockedRun.Status != RunStatusRunning {
+		return lockedAsset, lockedRun, false, "", nil
+	}
+	if lockedAsset.BaseURL != lockedRun.TargetURL {
+		msg := "Target website berubah saat scan berjalan."
+		if err := txRepo.MarkScanRunFailed(ctx, runID, msg, s.now()); err != nil {
+			return AssetTarget{}, ScanRun{}, false, "", err
+		}
+		return lockedAsset, lockedRun, false, msg, nil
+	}
+	if policyErr := ValidateTargetAllowed(lockedAsset, lockedRun.Profile, s.policy); policyErr != nil {
+		msg := policyErr.Error()
+		if err := txRepo.MarkScanRunFailed(ctx, runID, msg, s.now()); err != nil {
+			return AssetTarget{}, ScanRun{}, false, "", err
+		}
+		return lockedAsset, lockedRun, false, msg, nil
+	}
+	return lockedAsset, lockedRun, true, "", nil
+}
+
+func (s *Service) markFailedDetached(ctx context.Context, runID uuid.UUID, msg string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	if err := s.repo.MarkScanRunFailed(cleanupCtx, runID, msg, s.now()); err != nil {
+		s.logger.Error("failed to mark scan run as failed during cleanup", "scan_run_id", runID, "error", err)
+	}
+}
+
+func defaultIsFinalAttempt(ctx context.Context, err error) bool {
+	if errors.Is(err, asynq.SkipRetry) {
+		return true
+	}
+	retried, ok1 := asynq.GetRetryCount(ctx)
+	maxRetry, ok2 := asynq.GetMaxRetry(ctx)
+	return ok1 && ok2 && retried >= maxRetry
 }
 
 func (s *Service) recordAuditInTx(ctx context.Context, tx *gorm.DB, actorID uuid.UUID, action string, resourceID uuid.UUID, ip string, meta map[string]any) error {
