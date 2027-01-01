@@ -762,6 +762,93 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/assets/{id}/verifications:
+    get:
+      tags: [Assets]
+      summary: Riwayat verifikasi kepemilikan domain (tanpa token mentah atau token_hash)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Riwayat verifikasi berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationListEnvelope" }
+        "403":
+          description: Membutuhkan permission assets.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Asset tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    post:
+      tags: [Assets]
+      summary: Buat challenge verifikasi kepemilikan domain (token mentah hanya tampil sekali)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerificationCreateRequest" }
+      responses:
+        "201":
+          description: Kode verifikasi berhasil dibuat.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationChallengeEnvelope" }
+        "400":
+          description: Input atau metode verifikasi tidak valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: Membutuhkan permission assets.verify.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Asset tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi field gagal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/assets/{id}/verifications/{verificationId}/check:
+    post:
+      tags: [Assets]
+      summary: Jalankan pengecekan verifikasi kepemilikan domain (DNS TXT atau safefetch HTTP)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: verificationId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Pemeriksaan selesai (status verified, failed, atau expired).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VerificationEnvelope" }
+        "403":
+          description: Membutuhkan permission assets.verify.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Asset atau challenge verifikasi tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
@@ -1290,3 +1377,57 @@ components:
               type: array
               items: { $ref: "#/components/schemas/AssetData" }
             meta: { $ref: "#/components/schemas/PaginationMeta" }
+    VerificationCreateRequest:
+      type: object
+      required: [method]
+      properties:
+        method: { type: string, enum: [dns_txt, http_well_known, meta_tag] }
+    VerificationInstructions:
+      type: object
+      properties:
+        dns_record_name: { type: string }
+        dns_record_value: { type: string }
+        file_url: { type: string, format: uri }
+        file_content: { type: string }
+        meta_tag_url: { type: string, format: uri }
+        meta_tag_html: { type: string }
+    VerificationData:
+      type: object
+      required: [id, asset_id, method, status, expires_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        method: { type: string, enum: [dns_txt, http_well_known, meta_tag] }
+        status: { type: string, enum: [pending, verified, failed, expired] }
+        last_error: { type: string, nullable: true }
+        expires_at: { type: string, format: date-time }
+        verified_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    VerificationChallengeData:
+      allOf:
+        - $ref: "#/components/schemas/VerificationData"
+        - type: object
+          required: [token, instructions]
+          properties:
+            token: { type: string, description: "Hanya dikembalikan sekali saat challenge dibuat; server hanya menyimpan hash SHA-256." }
+            instructions: { $ref: "#/components/schemas/VerificationInstructions" }
+    VerificationEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/VerificationData" }
+    VerificationChallengeEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/VerificationChallengeData" }
+    VerificationListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/VerificationData" }

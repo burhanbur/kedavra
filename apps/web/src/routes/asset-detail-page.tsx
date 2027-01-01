@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { ArrowLeft, Pencil, ShieldAlert, Trash2 } from 'lucide-react'
+import { ArrowLeft, Pencil, Trash2 } from 'lucide-react'
 import { AppShell } from '@/components/layout/app-shell'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
@@ -11,6 +11,7 @@ import {
   HealthScoreBadge,
   PROXY_TYPE_OPTIONS,
   VerificationBadge,
+  VerificationWizard,
   getOptionLabel,
   useAsset,
   useDeleteAsset,
@@ -95,17 +96,7 @@ export function AssetDetailPage() {
               </div>
             </div>
 
-            {query.data.verification_status !== 'verified' ? (
-              <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-                <ShieldAlert className="mt-0.5 size-5 shrink-0" aria-hidden />
-                <p>
-                  Domain ini belum diverifikasi. Wizard verifikasi kepemilikan
-                  domain (DNS TXT, file <code>.well-known</code>, atau meta tag)
-                  akan tersedia pada tahap berikutnya sebelum scan dapat
-                  dijalankan.
-                </p>
-              </div>
-            ) : null}
+            <VerificationWizard asset={query.data} />
 
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <Card>

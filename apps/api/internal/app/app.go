@@ -14,8 +14,10 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	platformredis "github.com/bmafazi/kedavra/apps/api/internal/platform/redis"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	platformtoken "github.com/bmafazi/kedavra/apps/api/internal/platform/token"
 	sharedvalidation "github.com/bmafazi/kedavra/apps/api/internal/shared/validation"
 	"github.com/gofiber/fiber/v2"
@@ -67,6 +69,23 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	auditLogService := auditlog.NewService(auditlog.NewRepository(db))
 	auditLogHandler := auditlog.NewHandler(auditLogService)
 	assetHandler := asset.NewHandler(asset.NewService(asset.NewRepository(db), auditLogService), validator)
+	safeClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout:         cfg.Scanner.Timeout,
+		MaxBodyBytes:    cfg.Scanner.MaxBodyBytes,
+		MaxRedirects:    cfg.Scanner.MaxRedirects,
+		AllowLabTargets: cfg.Scanner.AllowLabTargets,
+		LabAllowedHosts: cfg.Scanner.LabAllowedHosts,
+		Environment:     cfg.App.Environment,
+	})
+	if err != nil {
+		_ = redisClient.Close()
+		_ = platformdatabase.Close(db)
+		return nil, err
+	}
+	verificationHandler := verification.NewHandler(
+		verification.NewService(verification.NewRepository(db), auditLogService, verification.NewVerifier(safeClient, nil)),
+		validator,
+	)
 	rateLimit := httpmiddleware.RateLimit(httpmiddleware.NewRedisRateLimitStore(redisClient), cfg.RateLimit)
 	authenticate := httpmiddleware.Authenticate(tokenManager, sessionRegistry, userRepository)
 	requirePermission := func(permissionCode string) fiber.Handler {
@@ -84,6 +103,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		RBAC:              rbacHandler,
 		AuditLog:          auditLogHandler,
 		Asset:             assetHandler,
+		Verification:      verificationHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,
