@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -496,5 +497,46 @@ func TestSameOrigin(t *testing.T) {
 				t.Fatalf("sameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRedirectPolicyNoFollowDoesNotDialTarget(t *testing.T) {
+	var secondHit atomic.Bool
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondHit.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer second.Close()
+
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, second.URL+"/landing", http.StatusFound)
+	}))
+	defer first.Close()
+
+	u, err := url.Parse(first.URL)
+	if err != nil {
+		t.Fatalf("parse first url: %v", err)
+	}
+	c, err := NewClient(Config{
+		Timeout:         2 * time.Second,
+		MaxBodyBytes:    64 * 1024,
+		MaxRedirects:    3,
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{u.Host},
+		Environment:     "test",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx := WithRedirectPolicy(context.Background(), RedirectPolicy{NoFollow: true})
+	resp, err := c.Get(ctx, first.URL+"/")
+	if err != nil {
+		t.Fatalf("expected 302 response with NoFollow, got err=%v", err)
+	}
+	if resp.StatusCode != http.StatusFound || resp.Headers.Get("Location") != second.URL+"/landing" {
+		t.Fatalf("unexpected 302 response: status=%d location=%q", resp.StatusCode, resp.Headers.Get("Location"))
+	}
+	if secondHit.Load() {
+		t.Fatal("NoFollow must not request the redirect target")
 	}
 }

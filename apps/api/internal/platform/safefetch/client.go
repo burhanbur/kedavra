@@ -82,6 +82,7 @@ type redirectPolicyContextKey struct{}
 type RedirectPolicy struct {
 	SameOriginOnly bool
 	AllowedPath    string // If non-empty, every redirect hop must keep this exact EscapedPath without query/fragment.
+	NoFollow       bool   // If true, return 3xx responses immediately without following any redirect hop.
 }
 
 // WithRedirectPolicy returns a derived context that enforces policy on every redirect hop.
@@ -317,6 +318,9 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*Response, error) {
 }
 
 func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if policy, ok := req.Context().Value(redirectPolicyContextKey{}).(RedirectPolicy); ok && policy.NoFollow {
+		return http.ErrUseLastResponse
+	}
 	if len(via) > c.maxRedirects {
 		return fmt.Errorf("%w: max %d", ErrTooManyRedirects, c.maxRedirects)
 	}

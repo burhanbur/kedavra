@@ -293,6 +293,23 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		return fmt.Errorf("scan authorization failed: %s: %w", permanentFailMsg, asynq.SkipRetry)
 	}
 
+	keywordRules, kwErr := s.repo.ListActiveKeywordRules(ctx)
+	keywordRulesErr := false
+	if kwErr != nil {
+		keywordRulesErr = true
+		s.logger.Warn("failed to load active keyword rules for scan", "scan_run_id", run.ID, "error", kwErr)
+	}
+	var approvedBaseline *PageBaseline
+	baselineErr := false
+	if b, bErr := s.repo.GetApprovedPageBaseline(ctx, asset.ID, baselinePagePath(run.TargetURL)); bErr != nil {
+		if !errors.Is(bErr, ErrNotFound) {
+			baselineErr = true
+			s.logger.Warn("failed to load approved baseline for scan", "scan_run_id", run.ID, "error", bErr)
+		}
+	} else {
+		approvedBaseline = &b
+	}
+
 	var resolvedIP *string
 	var completedCheckKeys []string
 	seenFindingIDs := make([]uuid.UUID, 0)
@@ -315,7 +332,15 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		start := time.Now()
 		checkCtx, cancel := context.WithTimeout(ctx, perCheckTimeout)
 		checkCtx = safefetch.WithRedirectPolicy(checkCtx, safefetch.RedirectPolicy{SameOriginOnly: true})
-		res := chk.Run(checkCtx, CheckInput{Asset: asset, ScanRun: run, Client: s.client})
+		res := chk.Run(checkCtx, CheckInput{
+			Asset:             asset,
+			ScanRun:           run,
+			Client:            s.client,
+			KeywordRules:      keywordRules,
+			KeywordRulesError: keywordRulesErr,
+			ApprovedBaseline:  approvedBaseline,
+			BaselineError:     baselineErr,
+		})
 		cancel()
 		durationMs := int(time.Since(start).Milliseconds())
 		if durationMs < 0 {

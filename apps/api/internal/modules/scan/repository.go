@@ -353,6 +353,22 @@ func (r *Repository) ApprovePageBaseline(ctx context.Context, assetID, baselineI
 	return updated, nil
 }
 
+func (r *Repository) GetApprovedPageBaseline(ctx context.Context, assetID uuid.UUID, pagePath string) (PageBaseline, error) {
+	if pagePath == "" {
+		pagePath = "/"
+	}
+	var row PageBaseline
+	if err := r.db.WithContext(ctx).
+		Where("asset_id = ? AND page_path = ? AND is_approved = TRUE", assetID, pagePath).
+		First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return PageBaseline{}, ErrNotFound
+		}
+		return PageBaseline{}, fmt.Errorf("get approved page baseline: %w", err)
+	}
+	return row, nil
+}
+
 func (r *Repository) ListActiveKeywordRules(ctx context.Context) ([]KeywordRule, error) {
 	var rows []KeywordRule
 	if err := r.db.WithContext(ctx).

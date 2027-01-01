@@ -38,9 +38,13 @@ type HTTPFetcher interface {
 
 // CheckInput supplies target context and the SSRF-guarded HTTP client to a ScannerCheck.
 type CheckInput struct {
-	Asset   AssetTarget
-	ScanRun ScanRun
-	Client  HTTPFetcher
+	Asset             AssetTarget
+	ScanRun           ScanRun
+	Client            HTTPFetcher
+	KeywordRules      []KeywordRule
+	KeywordRulesError bool
+	ApprovedBaseline  *PageBaseline
+	BaselineError     bool
 }
 
 // FindingCandidate describes a redacted finding emitted by a non-invasive ScannerCheck.
