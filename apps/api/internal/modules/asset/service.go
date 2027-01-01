@@ -20,9 +20,11 @@ import (
 type store interface {
 	Create(ctx context.Context, item Asset) (Asset, error)
 	GetByID(ctx context.Context, id uuid.UUID) (Asset, error)
+	GetByIDForUpdate(ctx context.Context, id uuid.UUID) (Asset, error)
 	List(ctx context.Context, params pagination.Params, filter ListFilter) ([]Asset, int64, error)
 	Update(ctx context.Context, item Asset) (Asset, error)
 	Delete(ctx context.Context, id uuid.UUID) error
+	ExpireActiveVerifications(ctx context.Context, assetID uuid.UUID) error
 	WithinTx(ctx context.Context, fn func(txStore store, tx *gorm.DB) error) error
 }
 
@@ -149,7 +151,7 @@ func (s *Service) Update(ctx context.Context, rawID string, req UpdateRequest, a
 	}
 	var updated Asset
 	if err := s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
-		existing, txErr := txStore.GetByID(ctx, id)
+		existing, txErr := txStore.GetByIDForUpdate(ctx, id)
 		if txErr != nil {
 			return txErr
 		}
@@ -221,6 +223,9 @@ func (s *Service) Update(ctx context.Context, rawID string, req UpdateRequest, a
 		if resetVerification {
 			existing.VerificationStatus = VerificationUnverified
 			existing.VerifiedAt = nil
+			if txErr := txStore.ExpireActiveVerifications(ctx, existing.ID); txErr != nil {
+				return txErr
+			}
 		}
 		existing.UpdatedAt = time.Now().UTC()
 

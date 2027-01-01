@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -42,8 +43,20 @@ func (r *Repository) Create(ctx context.Context, item Asset) (Asset, error) {
 }
 
 func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (Asset, error) {
+	return r.getByID(ctx, id, false)
+}
+
+func (r *Repository) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (Asset, error) {
+	return r.getByID(ctx, id, true)
+}
+
+func (r *Repository) getByID(ctx context.Context, id uuid.UUID, forUpdate bool) (Asset, error) {
 	var item Asset
-	err := r.db.WithContext(ctx).Where("id = ?", id).First(&item).Error
+	query := r.db.WithContext(ctx).Where("id = ?", id)
+	if forUpdate {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.First(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Asset{}, ErrNotFound
 	}
@@ -112,6 +125,21 @@ func (r *Repository) Update(ctx context.Context, item Asset) (Asset, error) {
 		return Asset{}, ErrNotFound
 	}
 	return r.GetByID(ctx, item.ID)
+}
+
+// ExpireActiveVerifications invalidates pending and failed verification challenges
+// when an asset target (base_url, hostname, or environment) changes.
+func (r *Repository) ExpireActiveVerifications(ctx context.Context, assetID uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Table("asset_verifications").
+		Where("asset_id = ? AND status IN ?", assetID, []string{"pending", "failed"}).
+		Updates(map[string]any{
+			"status":     "expired",
+			"last_error": "Target website berubah. Buat kode verifikasi baru untuk target saat ini.",
+		}).Error; err != nil {
+		return fmt.Errorf("expire active verifications: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) Delete(ctx context.Context, id uuid.UUID) error {

@@ -24,8 +24,9 @@ import (
 )
 
 type fakeStore struct {
-	items   map[uuid.UUID]Asset
-	lastErr error
+	items        map[uuid.UUID]Asset
+	expiredCalls []uuid.UUID
+	lastErr      error
 }
 
 func (f *fakeStore) WithinTx(_ context.Context, fn func(txStore store, tx *gorm.DB) error) error {
@@ -33,10 +34,21 @@ func (f *fakeStore) WithinTx(_ context.Context, fn func(txStore store, tx *gorm.
 	for k, v := range f.items {
 		snapshot[k] = v
 	}
+	expSnap := append([]uuid.UUID(nil), f.expiredCalls...)
 	if err := fn(f, nil); err != nil {
 		f.items = snapshot
+		f.expiredCalls = expSnap
 		return err
 	}
+	return nil
+}
+
+func (f *fakeStore) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (Asset, error) {
+	return f.GetByID(ctx, id)
+}
+
+func (f *fakeStore) ExpireActiveVerifications(_ context.Context, assetID uuid.UUID) error {
+	f.expiredCalls = append(f.expiredCalls, assetID)
 	return nil
 }
 
@@ -247,6 +259,9 @@ func TestServiceUpdateResetsVerificationOnEscapedPathChange(t *testing.T) {
 	}
 	if updated.VerificationStatus != VerificationUnverified || updated.VerifiedAt != nil {
 		t.Fatalf("expected verification reset on /a/b -> /a%%2Fb, got status=%q verified_at=%v", updated.VerificationStatus, updated.VerifiedAt)
+	}
+	if len(store.expiredCalls) != 1 || store.expiredCalls[0] != created.ID {
+		t.Fatalf("expected active verification challenges expired on target change, got %v", store.expiredCalls)
 	}
 }
 

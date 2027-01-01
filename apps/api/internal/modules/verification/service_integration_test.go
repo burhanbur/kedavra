@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	"github.com/google/uuid"
@@ -224,4 +225,138 @@ func testEnv(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func TestServiceIntegrationTargetEditInvalidatesPendingAndFailedChallenges(t *testing.T) {
+	db := openIntegrationPostgres(t)
+	ctx := context.Background()
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	ownerID, _ := uuid.NewV7()
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO users (id, username, email, password_hash, name, is_active) VALUES (?, ?, ?, ?, ?, true)",
+		ownerID, "inv_"+suffix, "inv_"+suffix+"@example.test", "test-hash", "Invalidation Test",
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
+	assetSvc := asset.NewService(asset.NewRepository(db), auditSvc)
+	verifRepo := NewRepository(db)
+	alwaysMatch := checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		return true, ""
+	})
+	verifSvc := NewService(verifRepo, auditSvc, alwaysMatch)
+
+	created, err := assetSvc.Create(ctx, asset.CreateRequest{
+		Name:        "Target Lama",
+		BaseURL:     "https://lama-" + suffix + ".example.test",
+		Environment: "production",
+		AppStack:    "laravel",
+		ProxyType:   "nginx",
+		Criticality: "high",
+	}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("create asset: %v", err)
+	}
+	assetID := created.ID
+
+	t.Cleanup(func() {
+		_ = db.Exec("DROP TRIGGER IF EXISTS trg_fail_inv_audit_test ON audit_logs")
+		_ = db.Exec("DROP FUNCTION IF EXISTS fail_inv_audit_test()")
+		_ = db.Exec("DELETE FROM audit_logs WHERE resource_id = ?", assetID)
+		_ = db.Exec("DELETE FROM asset_verifications WHERE asset_id = ?", assetID)
+		_ = db.Exec("DELETE FROM assets WHERE id = ?", assetID)
+		_ = db.Exec("DELETE FROM users WHERE id = ?", ownerID)
+	})
+
+	// Case A: pending challenge created for target A, then base_url changed before Check -> expired, cannot verify target B
+	pendingChallenge, err := verifSvc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("create pending challenge: %v", err)
+	}
+	newURL := "https://baru-" + suffix + ".example.test"
+	if _, err := assetSvc.Update(ctx, assetID.String(), asset.UpdateRequest{BaseURL: &newURL}, ownerID, "127.0.0.1"); err != nil {
+		t.Fatalf("update base_url: %v", err)
+	}
+	resA, err := verifSvc.Check(ctx, assetID.String(), pendingChallenge.ID.String(), ownerID, "127.0.0.1")
+	if err != nil || resA.Status != StatusExpired {
+		t.Fatalf("pending challenge from old base_url must be expired, got %+v err=%v", resA, err)
+	}
+	assetAfterA, err := verifRepo.GetAssetByID(ctx, assetID)
+	if err != nil || assetAfterA.VerificationStatus != "unverified" {
+		t.Fatalf("new base_url must remain unverified, got %+v err=%v", assetAfterA, err)
+	}
+
+	// Case B: failed challenge created for target B, then environment changed before retry Check -> expired, cannot verify target C
+	failingSvc := NewService(verifRepo, auditSvc, checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		return false, "gagal sementara"
+	}))
+	failedChallenge, err := failingSvc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("create challenge for failed case: %v", err)
+	}
+	failedRes, err := failingSvc.Check(ctx, assetID.String(), failedChallenge.ID.String(), ownerID, "127.0.0.1")
+	if err != nil || failedRes.Status != StatusFailed {
+		t.Fatalf("expected failed status before target change, got %+v err=%v", failedRes, err)
+	}
+	newEnv := "staging"
+	if _, err := assetSvc.Update(ctx, assetID.String(), asset.UpdateRequest{Environment: &newEnv}, ownerID, "127.0.0.1"); err != nil {
+		t.Fatalf("update environment: %v", err)
+	}
+	resB, err := verifSvc.Check(ctx, assetID.String(), failedChallenge.ID.String(), ownerID, "127.0.0.1")
+	if err != nil || resB.Status != StatusExpired {
+		t.Fatalf("failed challenge from old environment must be expired, got %+v err=%v", resB, err)
+	}
+	assetAfterB, err := verifRepo.GetAssetByID(ctx, assetID)
+	if err != nil || assetAfterB.VerificationStatus != "unverified" {
+		t.Fatalf("new environment must remain unverified, got %+v err=%v", assetAfterB, err)
+	}
+
+	// Case C: non-target edit (name only) preserves pending challenge
+	keepChallenge, err := verifSvc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("create keep challenge: %v", err)
+	}
+	newName := "Target Baru Renamed"
+	if _, err := assetSvc.Update(ctx, assetID.String(), asset.UpdateRequest{Name: &newName}, ownerID, "127.0.0.1"); err != nil {
+		t.Fatalf("update name only: %v", err)
+	}
+	keptRow, err := verifRepo.GetByID(ctx, assetID, keepChallenge.ID)
+	if err != nil || keptRow.Status != StatusPending {
+		t.Fatalf("name-only edit must keep pending challenge, got %+v err=%v", keptRow, err)
+	}
+
+	// Case D: audit failure during target edit rolls back BOTH asset change AND challenge expiration
+	if err := db.WithContext(ctx).Exec(`
+		CREATE OR REPLACE FUNCTION fail_inv_audit_test() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.resource_type = 'asset' THEN
+				RAISE EXCEPTION 'simulated audit failure on target change';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+	`).Error; err != nil {
+		t.Fatalf("create trigger fn: %v", err)
+	}
+	if err := db.WithContext(ctx).Exec(`
+		CREATE TRIGGER trg_fail_inv_audit_test
+		BEFORE INSERT ON audit_logs
+		FOR EACH ROW EXECUTE FUNCTION fail_inv_audit_test();
+	`).Error; err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	rollbackURL := "https://rollback-" + suffix + ".example.test"
+	if _, err := assetSvc.Update(ctx, assetID.String(), asset.UpdateRequest{BaseURL: &rollbackURL}, ownerID, "127.0.0.1"); err == nil {
+		t.Fatal("expected error when audit insert fails")
+	}
+	stillKept, err := verifRepo.GetByID(ctx, assetID, keepChallenge.ID)
+	if err != nil || stillKept.Status != StatusPending {
+		t.Fatalf("challenge expiration must roll back on audit failure, got %+v err=%v", stillKept, err)
+	}
+	stillAsset, err := verifRepo.GetAssetByID(ctx, assetID)
+	if err != nil || stillAsset.BaseURL != newURL {
+		t.Fatalf("asset base_url must roll back on audit failure, got %+v err=%v", stillAsset, err)
+	}
 }
