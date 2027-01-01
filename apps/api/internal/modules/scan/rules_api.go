@@ -179,8 +179,16 @@ func (s *Service) GetKeywordRule(ctx context.Context, rawID string) (KeywordRule
 	return toKeywordRuleResponse(row), nil
 }
 
+func normalizeKeywordRuleValue(raw, matchType string) string {
+	trimmed := strings.TrimSpace(raw)
+	if matchType == MatchRegex {
+		return trimmed
+	}
+	return strings.ToLower(trimmed)
+}
+
 func (s *Service) CreateKeywordRule(ctx context.Context, req CreateKeywordRuleRequest, actorID uuid.UUID, ip string) (KeywordRuleResponse, error) {
-	keyword := strings.ToLower(strings.TrimSpace(req.Keyword))
+	keyword := normalizeKeywordRuleValue(req.Keyword, req.MatchType)
 	if len(keyword) < 2 {
 		return KeywordRuleResponse{}, apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Keyword minimal 2 karakter.", nil)
 	}
@@ -252,11 +260,12 @@ func (s *Service) UpdateKeywordRule(ctx context.Context, rawID string, req Updat
 			return lErr
 		}
 		if req.Keyword != nil {
-			locked.Keyword = strings.ToLower(strings.TrimSpace(*req.Keyword))
+			locked.Keyword = *req.Keyword
 		}
 		if req.MatchType != nil {
 			locked.MatchType = *req.MatchType
 		}
+		locked.Keyword = normalizeKeywordRuleValue(locked.Keyword, locked.MatchType)
 		if req.Category != nil {
 			locked.Category = *req.Category
 		}

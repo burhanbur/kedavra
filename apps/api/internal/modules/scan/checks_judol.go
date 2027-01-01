@@ -40,7 +40,8 @@ type keywordScoreResult struct {
 }
 
 func scoreKeywords(text string, rules []KeywordRule) keywordScoreResult {
-	lower := strings.ToLower(collapseSpaces(text))
+	collapsed := collapseSpaces(text)
+	lower := strings.ToLower(collapsed)
 	if lower == "" || len(rules) == 0 {
 		return keywordScoreResult{FirstPos: -1}
 	}
@@ -52,7 +53,10 @@ func scoreKeywords(text string, rules []KeywordRule) keywordScoreResult {
 		if !rule.IsActive || rule.Weight <= 0 {
 			continue
 		}
-		kw := strings.ToLower(strings.TrimSpace(rule.Keyword))
+		kw := strings.TrimSpace(rule.Keyword)
+		if rule.MatchType != MatchRegex {
+			kw = strings.ToLower(kw)
+		}
 		if kw == "" {
 			continue
 		}
@@ -76,7 +80,7 @@ func scoreKeywords(text string, rules []KeywordRule) keywordScoreResult {
 		case MatchRegex:
 			if len(kw) <= maxKeywordRegexLen {
 				if re, err := regexp.Compile(kw); err == nil {
-					if loc := re.FindStringIndex(lower); loc != nil {
+					if loc := re.FindStringIndex(collapsed); loc != nil {
 						matched = true
 						pos = loc[0]
 					}

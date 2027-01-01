@@ -213,3 +213,120 @@ func TestFindingsBaselinesAndKeywordRulesAPIIntegration(t *testing.T) {
 		t.Fatalf("expected at least 8 audit_logs entries for findings/baselines/rules mutations, got %d", auditCount)
 	}
 }
+
+func TestKeywordRegexCasePreservedAndBaselineRejectsInvalidInputs(t *testing.T) {
+	db := openIntegrationPostgres(t)
+	ctx := context.Background()
+	repo := NewRepository(db)
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	svc := NewService(repo, auditSvc, &fakeDispatcher{}, nil, nil, ScanPolicy{Environment: "test"}, logger)
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	ownerID, _ := uuid.NewV7()
+	assetID, _ := uuid.NewV7()
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO users (id, username, email, password_hash, name, is_active) VALUES (?, ?, ?, ?, ?, true)",
+		ownerID, "api11r1_"+suffix, "api11r1_"+suffix+"@example.test", "test-hash", "API 11 R1 Test",
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, verified_at, owner_id) VALUES (?, 'R1 App', 'https://r1-"+suffix+".example.test/', ?, 'production', 'laravel', 'nginx', 'high', 'verified', NOW(), ?)",
+		assetID, "r1-"+suffix+".example.test", ownerID,
+	).Error; err != nil {
+		t.Fatalf("insert asset: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Exec("DELETE FROM audit_logs WHERE actor_id = ?", ownerID)
+		_ = db.Exec("DELETE FROM assets WHERE id = ?", assetID)
+		_ = db.Exec("DELETE FROM users WHERE id = ?", ownerID)
+	})
+
+	// Blocker 1: create & PATCH regex rule preserve case and semantic meaning in PostgreSQL
+	createPattern := `Slot\S+` + suffix
+	rule, err := svc.CreateKeywordRule(ctx, CreateKeywordRuleRequest{
+		Keyword: "  " + createPattern + "  ", MatchType: MatchRegex, Category: KeywordCategorySlot, Weight: 75,
+	}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateKeywordRule regex: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Exec("DELETE FROM keyword_rules WHERE id = ?", rule.ID)
+	})
+	if rule.Keyword != createPattern {
+		t.Fatalf("expected stored regex %q verbatim, got %q", createPattern, rule.Keyword)
+	}
+	reloaded, err := repo.GetKeywordRuleByID(ctx, rule.ID)
+	if err != nil || reloaded.Keyword != createPattern {
+		t.Fatalf("reloaded regex mismatch: %+v err=%v", reloaded, err)
+	}
+	if scoreKeywords("SlotX"+suffix, []KeywordRule{reloaded}).Score != 75 {
+		t.Fatalf("reloaded regex failed to match non-whitespace")
+	}
+	if scoreKeywords("Slot "+suffix, []KeywordRule{reloaded}).Score != 0 {
+		t.Fatalf("reloaded regex erroneously matched whitespace (\\S became \\s?)")
+	}
+
+	patchPattern := `MAX\D+` + strings.ToUpper(suffix)
+	updated, err := svc.UpdateKeywordRule(ctx, rule.ID.String(), UpdateKeywordRuleRequest{
+		Keyword: &patchPattern,
+	}, ownerID, "127.0.0.1")
+	if err != nil || updated.Keyword != patchPattern {
+		t.Fatalf("PATCH regex altered pattern: got %+v err=%v", updated, err)
+	}
+	reloaded2, _ := repo.GetKeywordRuleByID(ctx, rule.ID)
+	if scoreKeywords("MAXabc"+strings.ToUpper(suffix), []KeywordRule{reloaded2}).Score != 75 {
+		t.Fatalf("PATCHed regex failed to match non-digit")
+	}
+	if scoreKeywords("MAX123"+strings.ToUpper(suffix), []KeywordRule{reloaded2}).Score != 0 {
+		t.Fatalf("PATCHed regex erroneously matched digits (\\D became \\d?)")
+	}
+
+	// Literal keyword still lowercased (and switching regex -> substring lowercases cleanly)
+	litRule, err := svc.CreateKeywordRule(ctx, CreateKeywordRuleRequest{
+		Keyword: "  DemoSlot_" + strings.ToUpper(suffix) + "  ", MatchType: MatchWord, Category: KeywordCategorySlot, Weight: 40,
+	}, ownerID, "127.0.0.1")
+	if err != nil || litRule.Keyword != "demoslot_"+strings.ToLower(suffix) {
+		t.Fatalf("expected literal keyword lowercased, got %+v err=%v", litRule, err)
+	}
+	t.Cleanup(func() {
+		_ = db.Exec("DELETE FROM keyword_rules WHERE id = ?", litRule.ID)
+	})
+	sub := MatchSubstring
+	switched, err := svc.UpdateKeywordRule(ctx, rule.ID.String(), UpdateKeywordRuleRequest{MatchType: &sub}, ownerID, "127.0.0.1")
+	if err != nil || switched.Keyword != strings.ToLower(patchPattern) {
+		t.Fatalf("expected switching regex->substring to lowercase keyword, got %+v err=%v", switched, err)
+	}
+
+	// Blocker 2: invalid page_path & external_domains rejected BEFORE DB storage and never echoed in response
+	validHash := strings.Repeat("c", 64)
+	badReqs := []struct {
+		name   string
+		req    CreateBaselineRequest
+		marker string
+	}{
+		{"path_query", CreateBaselineRequest{PagePath: "/x?tok=SYNTHETIC_PATH_QUERY", ContentHash: validHash}, "SYNTHETIC_PATH_QUERY"},
+		{"path_fragment", CreateBaselineRequest{PagePath: "/x#SYNTHETIC_PATH_FRAG", ContentHash: validHash}, "SYNTHETIC_PATH_FRAG"},
+		{"domain_path", CreateBaselineRequest{PagePath: "/", ContentHash: validHash, ExternalDomains: []string{"evil.example.invalid/SYNTHETIC_DOM_PATH"}}, "SYNTHETIC_DOM_PATH"},
+		{"domain_scheme", CreateBaselineRequest{PagePath: "/", ContentHash: validHash, ExternalDomains: []string{"https://SYNTHETIC_DOM_SCHEME.example.invalid"}}, "SYNTHETIC_DOM_SCHEME"},
+		{"domain_port", CreateBaselineRequest{PagePath: "/", ContentHash: validHash, ExternalDomains: []string{"SYNTHETIC_DOM_PORT.example.invalid:8443"}}, "SYNTHETIC_DOM_PORT"},
+	}
+	for _, tc := range badReqs {
+		_, err := svc.CreateBaseline(ctx, assetID.String(), tc.req, ownerID, "127.0.0.1")
+		if err == nil {
+			t.Fatalf("%s: expected 422 rejection", tc.name)
+		}
+		if strings.Contains(err.Error(), tc.marker) {
+			t.Fatalf("%s: error message echoed synthetic marker %q: %v", tc.name, tc.marker, err)
+		}
+		if appErr, ok := apperror.As(err); !ok || appErr.Status != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: expected 422 UnprocessableEntity, got %v", tc.name, err)
+		}
+	}
+	var baselineCount int64
+	_ = db.WithContext(ctx).Raw("SELECT count(*) FROM page_baselines WHERE asset_id = ?", assetID).Scan(&baselineCount)
+	if baselineCount != 0 {
+		t.Fatalf("expected 0 baselines stored after invalid requests, got %d", baselineCount)
+	}
+}

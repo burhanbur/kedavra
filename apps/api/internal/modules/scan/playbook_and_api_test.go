@@ -206,3 +206,65 @@ func TestFindingsBaselinesRulesHandlersValidationAndRBAC(t *testing.T) {
 		t.Fatalf("expected 422 on invalid content_hash, got resp=%v err=%v", resp.StatusCode, err)
 	}
 }
+
+func TestRegexCasePreservedAndBaselineValidation(t *testing.T) {
+	// Regex preserves \S and \D and uppercase literals; literal keywords are lowercased
+	if got := normalizeKeywordRuleValue(`  Slot\S+Gacor  `, MatchRegex); got != `Slot\S+Gacor` {
+		t.Fatalf("regex normalization altered pattern: %q", got)
+	}
+	if got := normalizeKeywordRuleValue(`  Slot Gacor  `, MatchSubstring); got != `slot gacor` {
+		t.Fatalf("substring normalization failed: %q", got)
+	}
+	// Semantics check in scoreKeywords: \S+ must match non-whitespace, NOT whitespace
+	regexRule := []KeywordRule{{Keyword: `Slot\S+Gacor`, MatchType: MatchRegex, Category: KeywordCategorySlot, Weight: 80, IsActive: true}}
+	if res := scoreKeywords("promo SlotXGacor demo", regexRule); res.Score != 80 {
+		t.Fatalf("expected regex Slot\\S+Gacor to match SlotXGacor, got score=%d", res.Score)
+	}
+	if res := scoreKeywords("promo Slot Gacor demo", regexRule); res.Score != 0 {
+		t.Fatalf("expected regex Slot\\S+Gacor NOT to match Slot Gacor (whitespace), got score=%d", res.Score)
+	}
+	if res := scoreKeywords("promo slotxgacor demo", regexRule); res.Score != 0 {
+		t.Fatalf("expected case-sensitive regex Slot\\S+Gacor NOT to match lowercase slotxgacor, got score=%d", res.Score)
+	}
+
+	// page_path validation
+	for _, okPath := range []string{"", "/", "/app/index.html", "/a%2Fb"} {
+		if _, err := validateBaselinePagePath(okPath); err != nil {
+			t.Errorf("expected valid page_path %q, got err=%v", okPath, err)
+		}
+	}
+	for _, badPath := range []string{
+		"relative/path",
+		"/home?tok=SYNTHETIC_PATH_SECRET",
+		"/home#SYNTHETIC_FRAG_SECRET",
+		"https://evil.example.invalid/SYNTHETIC",
+		"/bad space",
+		"/bad%ZZ",
+	} {
+		if _, err := validateBaselinePagePath(badPath); err == nil {
+			t.Errorf("expected invalid page_path %q rejected", badPath)
+		}
+	}
+
+	// external_domains validation
+	for _, okHost := range []string{"cdn.example.invalid", "CDN.EXAMPLE.INVALID.", "sub-1.example.invalid"} {
+		if _, err := validateExternalHostname(okHost); err != nil {
+			t.Errorf("expected valid hostname %q, got err=%v", okHost, err)
+		}
+	}
+	for _, badHost := range []string{
+		"https://evil.example.invalid",
+		"evil.example.invalid/SYNTHETIC_DOM_PATH",
+		"evil.example.invalid?tok=SYNTHETIC_DOM_Q",
+		"evil.example.invalid:8443",
+		"user@evil.example.invalid",
+		"*.evil.example.invalid",
+		"bad_label.example.invalid",
+		"SYNTHETIC_SINGLE_LABEL",
+		"127.0.0.1",
+	} {
+		if _, err := validateExternalHostname(badHost); err == nil {
+			t.Errorf("expected invalid hostname %q rejected", badHost)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -20,7 +21,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	sha256HexPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	dnsLabelPattern   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	numericTLDPattern = regexp.MustCompile(`^[0-9]+$`)
+)
 
 type CreateBaselineRequest struct {
 	PagePath          string   `json:"page_path" validate:"omitempty,max=512"`
@@ -50,7 +55,7 @@ type BaselineResponse struct {
 func (r *Repository) ListPageBaselines(ctx context.Context, assetID uuid.UUID, pagePath string, isApproved *bool, params pagination.Params) ([]PageBaseline, int64, error) {
 	q := r.db.WithContext(ctx).Model(&PageBaseline{}).Where("asset_id = ?", assetID)
 	if pagePath != "" {
-		q = q.Where("page_path = ?", normalizeBaselinePathInput(pagePath))
+		q = q.Where("page_path = ?", pagePath)
 	}
 	if isApproved != nil {
 		q = q.Where("is_approved = ?", *isApproved)
@@ -103,18 +108,52 @@ func (r *Repository) approvePageBaselineInTx(ctx context.Context, assetID, basel
 	return updated, nil
 }
 
-func normalizeBaselinePathInput(raw string) string {
+func validateBaselinePagePath(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
-		return "/"
+		return "/", nil
+	}
+	if strings.ContainsAny(p, "?#\r\n\t ") || strings.Contains(p, "://") {
+		return "", fmt.Errorf("page_path tidak boleh mengandung query, fragment, spasi, atau skema URL")
 	}
 	if !strings.HasPrefix(p, "/") {
-		p = "/" + p
+		return "", fmt.Errorf("page_path harus diawali '/'")
 	}
 	if len(p) > 512 {
-		return p[:512]
+		return "", fmt.Errorf("page_path maksimal 512 karakter")
 	}
-	return p
+	parsed, err := url.ParseRequestURI(p)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("page_path harus berupa escaped path yang valid tanpa query atau fragment")
+	}
+	if parsed.EscapedPath() != p {
+		return "", fmt.Errorf("page_path harus berupa escaped path yang valid")
+	}
+	return p, nil
+}
+
+func validateExternalHostname(raw string) (string, error) {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if h == "" || strings.ContainsAny(h, "/?#:@*\\ \t\r\n") {
+		return "", fmt.Errorf("external_domains harus berupa hostname yang valid")
+	}
+	h = strings.TrimSuffix(h, ".")
+	if h == "" || len(h) > 253 || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
+		return "", fmt.Errorf("external_domains harus berupa hostname yang valid")
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return "", fmt.Errorf("external_domains harus berupa domain lengkap yang valid")
+	}
+	for _, lbl := range labels {
+		if !dnsLabelPattern.MatchString(lbl) {
+			return "", fmt.Errorf("external_domains mengandung label hostname tidak valid")
+		}
+	}
+	if numericTLDPattern.MatchString(labels[len(labels)-1]) {
+		return "", fmt.Errorf("external_domains harus berupa hostname, bukan angka/IP")
+	}
+	return h, nil
 }
 
 func (s *Service) ListBaselines(ctx context.Context, rawAssetID, pagePath string, isApproved *bool, params pagination.Params) ([]BaselineResponse, int64, error) {
@@ -122,13 +161,21 @@ func (s *Service) ListBaselines(ctx context.Context, rawAssetID, pagePath string
 	if err != nil {
 		return nil, 0, apperror.BadRequest("ID website tidak valid.")
 	}
+	validatedPath := ""
+	if strings.TrimSpace(pagePath) != "" {
+		var pErr error
+		validatedPath, pErr = validateBaselinePagePath(pagePath)
+		if pErr != nil {
+			return nil, 0, apperror.BadRequest(pErr.Error())
+		}
+	}
 	if _, err := s.repo.GetAssetTarget(ctx, assetID); err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil, 0, apperror.NotFound("Website tidak ditemukan.")
 		}
 		return nil, 0, apperror.Internal(err)
 	}
-	rows, total, err := s.repo.ListPageBaselines(ctx, assetID, pagePath, isApproved, params)
+	rows, total, err := s.repo.ListPageBaselines(ctx, assetID, validatedPath, isApproved, params)
 	if err != nil {
 		return nil, 0, apperror.Internal(err)
 	}
@@ -155,12 +202,17 @@ func (s *Service) CreateBaseline(ctx context.Context, rawAssetID string, req Cre
 		return BaselineResponse{}, apperror.Internal(err)
 	}
 
+	pagePath, pErr := validateBaselinePagePath(req.PagePath)
+	if pErr != nil {
+		return BaselineResponse{}, apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, pErr.Error(), nil)
+	}
 	domSet := make(map[string]struct{}, len(req.ExternalDomains))
 	for _, d := range req.ExternalDomains {
-		norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
-		if norm != "" && !strings.ContainsAny(norm, "/?#@ ") {
-			domSet[norm] = struct{}{}
+		host, hErr := validateExternalHostname(d)
+		if hErr != nil {
+			return BaselineResponse{}, apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, hErr.Error(), nil)
 		}
+		domSet[host] = struct{}{}
 	}
 	scrSet := make(map[string]struct{}, len(req.ScriptSources))
 	for _, sc := range req.ScriptSources {
@@ -184,7 +236,6 @@ func (s *Service) CreateBaseline(ctx context.Context, rawAssetID string, req Cre
 		return BaselineResponse{}, apperror.Internal(idErr)
 	}
 	now := s.now()
-	pagePath := normalizeBaselinePathInput(req.PagePath)
 
 	var saved PageBaseline
 	txErr := s.repo.WithinTxWithDB(ctx, func(txRepo *Repository, tx *gorm.DB) error {
