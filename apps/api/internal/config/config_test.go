@@ -36,6 +36,35 @@ func TestConfigValidate(t *testing.T) {
 		{name: "zero queue concurrency", mutate: func(c *Config) { c.Queue.Concurrency = 0 }, wantErr: true},
 		{name: "zero rate limit", mutate: func(c *Config) { c.RateLimit.Requests = 0 }, wantErr: true},
 		{name: "zero rate window", mutate: func(c *Config) { c.RateLimit.Window = 0 }, wantErr: true},
+		{name: "redirects 0 allowed", mutate: func(c *Config) { c.Scanner.MaxRedirects = 0 }, wantErr: false},
+		{name: "redirects 5 allowed", mutate: func(c *Config) { c.Scanner.MaxRedirects = 5 }, wantErr: false},
+		{name: "redirects 6 rejected", mutate: func(c *Config) { c.Scanner.MaxRedirects = 6 }, wantErr: true},
+		{name: "redirects negative rejected", mutate: func(c *Config) { c.Scanner.MaxRedirects = -1 }, wantErr: true},
+		{name: "lab allowed in lab with host", mutate: func(c *Config) {
+			c.App.Environment = "lab"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: false},
+		{name: "lab allowed in test with host", mutate: func(c *Config) {
+			c.App.Environment = "test"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: false},
+		{name: "lab forbidden in staging", mutate: func(c *Config) {
+			c.App.Environment = "staging"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: true},
+		{name: "lab forbidden when env empty", mutate: func(c *Config) {
+			c.App.Environment = ""
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: true},
+		{name: "lab forbidden when env unknown", mutate: func(c *Config) {
+			c.App.Environment = "qa"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: true},
 		{name: "lab allowed in dev with host", mutate: func(c *Config) {
 			c.App.Environment = "development"
 			c.Scanner.AllowLabTargets = true

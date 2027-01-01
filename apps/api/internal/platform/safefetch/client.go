@@ -20,7 +20,7 @@ const (
 	DefaultTimeout      = 10 * time.Second
 	DefaultMaxBodyBytes = 2 * 1024 * 1024 // 2 MiB
 	DefaultMaxRedirects = 5
-	maxAllowedRedirects = 10
+	maxAllowedRedirects = 5
 	maxAllowedBodyBytes = 20 * 1024 * 1024 // 20 MiB
 	defaultUserAgent    = "Kedavra-Scanner/1.0"
 )
@@ -78,6 +78,16 @@ type remoteIPContextKey struct{}
 
 type remoteIPHolder struct {
 	ip string
+}
+
+// IsLabEnvironment returns true only for explicitly supported non-production lab environments.
+func IsLabEnvironment(env string) bool {
+	switch strings.ToLower(strings.TrimSpace(env)) {
+	case "lab", "development", "test":
+		return true
+	default:
+		return false
+	}
 }
 
 // ValidateLabHosts verifies that each lab allowlist entry is an exact host or host:port
@@ -143,8 +153,8 @@ func NewClient(cfg Config) (*Client, error) {
 
 	var labHosts, labHostPorts map[string]struct{}
 	if cfg.AllowLabTargets {
-		if strings.EqualFold(strings.TrimSpace(cfg.Environment), "production") {
-			return nil, fmt.Errorf("%w: ALLOW_LAB_TARGETS cannot be enabled in production", ErrInvalidConfig)
+		if !IsLabEnvironment(cfg.Environment) {
+			return nil, fmt.Errorf("%w: ALLOW_LAB_TARGETS only allowed in lab, development, or test environment", ErrInvalidConfig)
 		}
 		var err error
 		labHosts, labHostPorts, err = ValidateLabHosts(cfg.LabAllowedHosts)
@@ -301,8 +311,15 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 		return err
 	}
 	if len(via) > 0 {
-		prev := via[len(via)-1].URL
-		if !strings.EqualFold(prev.Host, req.URL.Host) || !strings.EqualFold(prev.Scheme, req.URL.Scheme) {
+		origin := via[0].URL
+		leftOrigin := !sameOrigin(origin, req.URL)
+		for _, hop := range via[1:] {
+			if !sameOrigin(origin, hop.URL) {
+				leftOrigin = true
+				break
+			}
+		}
+		if leftOrigin {
 			req.Header.Del("Authorization")
 			req.Header.Del("Cookie")
 			req.Header.Del("Proxy-Authorization")
@@ -431,4 +448,21 @@ func normalizeHost(host string) string {
 		return addr.Unmap().String()
 	}
 	return h
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	sa, sb := strings.ToLower(a.Scheme), strings.ToLower(b.Scheme)
+	if sa != sb {
+		return false
+	}
+	ha, hb := normalizeHost(a.Hostname()), normalizeHost(b.Hostname())
+	if ha != hb {
+		return false
+	}
+	pa, errA := effectivePort(sa, a.Port())
+	pb, errB := effectivePort(sb, b.Port())
+	return errA == nil && errB == nil && pa == pb
 }

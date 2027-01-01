@@ -100,7 +100,15 @@ func TestNewClientConfigValidation(t *testing.T) {
 		{name: "default safe", cfg: Config{}, wantErr: false},
 		{name: "negative timeout", cfg: Config{Timeout: -time.Second}, wantErr: true},
 		{name: "max body too large", cfg: Config{MaxBodyBytes: maxAllowedBodyBytes + 1}, wantErr: true},
-		{name: "redirects too high", cfg: Config{MaxRedirects: 11}, wantErr: true},
+		{name: "redirects zero allowed", cfg: Config{MaxRedirects: 0}, wantErr: false},
+		{name: "redirects 5 allowed", cfg: Config{MaxRedirects: 5}, wantErr: false},
+		{name: "redirects 6 rejected", cfg: Config{MaxRedirects: 6}, wantErr: true},
+		{name: "redirects 11 rejected", cfg: Config{MaxRedirects: 11}, wantErr: true},
+		{name: "lab enabled in staging", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"127.0.0.1:8090"}, Environment: "staging"}, wantErr: true},
+		{name: "lab enabled with empty env", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"127.0.0.1:8090"}, Environment: ""}, wantErr: true},
+		{name: "lab enabled with unknown env", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"127.0.0.1:8090"}, Environment: "qa"}, wantErr: true},
+		{name: "lab enabled in lab env", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"127.0.0.1:8090"}, Environment: "lab"}, wantErr: false},
+		{name: "lab enabled in test env", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"127.0.0.1:8090"}, Environment: "test"}, wantErr: false},
 		{name: "lab enabled in production", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"127.0.0.1:8090"}, Environment: "production"}, wantErr: true},
 		{name: "lab enabled empty allowlist", cfg: Config{AllowLabTargets: true, Environment: "development"}, wantErr: true},
 		{name: "lab wildcard rejected", cfg: Config{AllowLabTargets: true, LabAllowedHosts: []string{"*.local"}, Environment: "development"}, wantErr: true},
@@ -360,5 +368,98 @@ func TestLabAllowlistAndRedirectAndBodyLimits(t *testing.T) {
 	resp, err = multiLab.Do(context.Background(), req)
 	if err != nil || resp.StatusCode != http.StatusOK || string(resp.Body) != "stripped" {
 		t.Fatalf("expected cross-origin redirect to strip auth/cookie, resp=%+v err=%v", resp, err)
+	}
+}
+
+func TestMultiHopRedirectStripsSensitiveHeadersAfterLeavingOrigin(t *testing.T) {
+	var srvA, srvB, srvC *httptest.Server
+
+	checkNoSecrets := func(name string, r *http.Request) error {
+		for _, h := range []string{"Authorization", "Cookie", "Proxy-Authorization"} {
+			if got := r.Header.Get(h); got != "" {
+				return fmt.Errorf("%s leaked %s=%q", name, h, got)
+			}
+		}
+		return nil
+	}
+
+	var leaked []string
+	srvC = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := checkNoSecrets("C", r); err != nil {
+			leaked = append(leaked, err.Error())
+		}
+		_, _ = w.Write([]byte("arrived-C"))
+	}))
+	defer srvC.Close()
+
+	srvB = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := checkNoSecrets("B", r); err != nil {
+			leaked = append(leaked, err.Error())
+		}
+		switch r.URL.Path {
+		case "/to-c":
+			http.Redirect(w, r, srvC.URL+"/final", http.StatusFound)
+		case "/to-a":
+			http.Redirect(w, r, srvA.URL+"/returned", http.StatusFound)
+		}
+	}))
+	defer srvB.Close()
+
+	srvA = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/start-abc":
+			http.Redirect(w, r, srvB.URL+"/to-c", http.StatusFound)
+		case "/start-aba":
+			http.Redirect(w, r, srvB.URL+"/to-a", http.StatusFound)
+		case "/returned":
+			if err := checkNoSecrets("A-returned", r); err != nil {
+				leaked = append(leaked, err.Error())
+			}
+			_, _ = w.Write([]byte("returned-A"))
+		}
+	}))
+	defer srvA.Close()
+
+	hostPort := func(raw string) string {
+		_, p, _ := net.SplitHostPort(strings.TrimPrefix(raw, "http://"))
+		return "127.0.0.1:" + p
+	}
+
+	client, err := NewClient(Config{
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{hostPort(srvA.URL), hostPort(srvB.URL), hostPort(srvC.URL)},
+		Environment:     "test",
+		MaxRedirects:    DefaultMaxRedirects,
+		Timeout:         time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		url      string
+		wantBody string
+	}{
+		{name: "A->B->C", url: srvA.URL + "/start-abc", wantBody: "arrived-C"},
+		{name: "A->B->A", url: srvA.URL + "/start-aba", wantBody: "returned-A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaked = nil
+			req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, tc.url, nil)
+			req.Header.Set("Authorization", "Bearer synthetic-auth")
+			req.Header.Set("Cookie", "sid=synthetic-cookie")
+			req.Header.Set("Proxy-Authorization", "Basic synthetic-proxy")
+			resp, err := client.Do(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Do(%s) error = %v", tc.url, err)
+			}
+			if string(resp.Body) != tc.wantBody || resp.RedirectCount != 2 {
+				t.Fatalf("unexpected resp: body=%q redirects=%d", resp.Body, resp.RedirectCount)
+			}
+			if len(leaked) > 0 {
+				t.Fatalf("sensitive headers leaked: %v", leaked)
+			}
+		})
 	}
 }

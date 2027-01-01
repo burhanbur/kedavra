@@ -257,12 +257,12 @@ func (c Config) validateSecurity() []string {
 	if c.Scanner.MaxBodyBytes < 1 || c.Scanner.MaxBodyBytes > 20*1024*1024 {
 		problems = append(problems, "SCANNER_MAX_BODY_BYTES harus berada pada rentang 1-20971520")
 	}
-	if c.Scanner.MaxRedirects < 0 || c.Scanner.MaxRedirects > 10 {
-		problems = append(problems, "SCANNER_MAX_REDIRECTS harus berada pada rentang 0-10")
+	if c.Scanner.MaxRedirects < 0 || c.Scanner.MaxRedirects > safefetch.DefaultMaxRedirects {
+		problems = append(problems, "SCANNER_MAX_REDIRECTS harus berada pada rentang 0-5")
 	}
 	if c.Scanner.AllowLabTargets {
-		if strings.EqualFold(strings.TrimSpace(c.App.Environment), "production") {
-			problems = append(problems, "ALLOW_LAB_TARGETS tidak boleh aktif di production")
+		if !safefetch.IsLabEnvironment(c.App.Environment) {
+			problems = append(problems, "ALLOW_LAB_TARGETS hanya boleh aktif pada environment lab, development, atau test")
 		}
 		hosts, hostPorts, err := safefetch.ValidateLabHosts(c.Scanner.LabAllowedHosts)
 		if err != nil {
