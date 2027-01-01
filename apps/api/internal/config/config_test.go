@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -42,11 +43,13 @@ func TestConfigValidate(t *testing.T) {
 		{name: "redirects negative rejected", mutate: func(c *Config) { c.Scanner.MaxRedirects = -1 }, wantErr: true},
 		{name: "lab allowed in lab with host", mutate: func(c *Config) {
 			c.App.Environment = "lab"
+			c.App.envExplicit = true
 			c.Scanner.AllowLabTargets = true
 			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
 		}, wantErr: false},
 		{name: "lab allowed in test with host", mutate: func(c *Config) {
 			c.App.Environment = "test"
+			c.App.envExplicit = true
 			c.Scanner.AllowLabTargets = true
 			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
 		}, wantErr: false},
@@ -67,6 +70,7 @@ func TestConfigValidate(t *testing.T) {
 		}, wantErr: true},
 		{name: "lab allowed in dev with host", mutate: func(c *Config) {
 			c.App.Environment = "development"
+			c.App.envExplicit = true
 			c.Scanner.AllowLabTargets = true
 			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
 		}, wantErr: false},
@@ -77,11 +81,13 @@ func TestConfigValidate(t *testing.T) {
 		}, wantErr: true},
 		{name: "lab requires allowlist", mutate: func(c *Config) {
 			c.App.Environment = "development"
+			c.App.envExplicit = true
 			c.Scanner.AllowLabTargets = true
 			c.Scanner.LabAllowedHosts = nil
 		}, wantErr: true},
 		{name: "lab rejects wildcard", mutate: func(c *Config) {
 			c.App.Environment = "development"
+			c.App.envExplicit = true
 			c.Scanner.AllowLabTargets = true
 			c.Scanner.LabAllowedHosts = []string{"*.local"}
 		}, wantErr: true},
@@ -97,4 +103,75 @@ func TestConfigValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadRequiresExplicitAppEnvWhenLabEnabled(t *testing.T) {
+	baseEnv := func(t *testing.T) {
+		t.Helper()
+		t.Chdir(t.TempDir()) // avoid loading local apps/api/.env
+		t.Setenv("JWT_SIGNING_KEY", strings.Repeat("k", minimumJWTSigningKeyLength))
+		t.Setenv("DB_HOST", "localhost")
+		t.Setenv("DB_NAME", "kedavra_test")
+		t.Setenv("DB_USER", "postgres")
+		t.Setenv("REDIS_ADDR", "localhost:6379")
+	}
+
+	t.Run("unset APP_ENV allowed when lab disabled", func(t *testing.T) {
+		baseEnv(t)
+		t.Setenv("APP_ENV", "")
+		t.Setenv("ALLOW_LAB_TARGETS", "false")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() unexpected error = %v", err)
+		}
+		if cfg.App.Environment != "development" || cfg.App.envExplicit {
+			t.Fatalf("unexpected default env: %q explicit=%v", cfg.App.Environment, cfg.App.envExplicit)
+		}
+	})
+
+	t.Run("unset APP_ENV rejected when lab enabled", func(t *testing.T) {
+		baseEnv(t)
+		// Ensure APP_ENV is truly unset (not present in environment).
+		t.Setenv("APP_ENV", "")
+		_ = os.Unsetenv("APP_ENV")
+		t.Setenv("ALLOW_LAB_TARGETS", "true")
+		t.Setenv("LAB_ALLOWED_HOSTS", "127.0.0.1:8090")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() must reject unset APP_ENV when ALLOW_LAB_TARGETS=true")
+		}
+	})
+
+	t.Run("empty APP_ENV rejected when lab enabled", func(t *testing.T) {
+		baseEnv(t)
+		t.Setenv("APP_ENV", "   ")
+		t.Setenv("ALLOW_LAB_TARGETS", "true")
+		t.Setenv("LAB_ALLOWED_HOSTS", "127.0.0.1:8090")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() must reject blank APP_ENV when ALLOW_LAB_TARGETS=true")
+		}
+	})
+
+	t.Run("explicit development APP_ENV allowed when lab enabled", func(t *testing.T) {
+		baseEnv(t)
+		t.Setenv("APP_ENV", "development")
+		t.Setenv("ALLOW_LAB_TARGETS", "true")
+		t.Setenv("LAB_ALLOWED_HOSTS", "127.0.0.1:8090")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() unexpected error = %v", err)
+		}
+		if !cfg.App.envExplicit || !cfg.Scanner.AllowLabTargets {
+			t.Fatalf("unexpected loaded lab config: %+v", cfg.Scanner)
+		}
+	})
+
+	t.Run("explicit staging APP_ENV rejected when lab enabled", func(t *testing.T) {
+		baseEnv(t)
+		t.Setenv("APP_ENV", "staging")
+		t.Setenv("ALLOW_LAB_TARGETS", "true")
+		t.Setenv("LAB_ALLOWED_HOSTS", "127.0.0.1:8090")
+		if _, err := Load(); err == nil {
+			t.Fatal("Load() must reject staging APP_ENV when ALLOW_LAB_TARGETS=true")
+		}
+	})
 }

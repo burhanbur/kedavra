@@ -30,6 +30,7 @@ type Config struct {
 type AppConfig struct {
 	Name            string
 	Environment     string
+	envExplicit     bool
 	Host            string
 	Port            int
 	ReadTimeout     time.Duration
@@ -127,6 +128,7 @@ func Load() (Config, error) {
 		App: AppConfig{
 			Name:            envString("APP_NAME", "kedavra"),
 			Environment:     envString("APP_ENV", "development"),
+			envExplicit:     strings.TrimSpace(os.Getenv("APP_ENV")) != "",
 			Host:            envString("APP_HOST", "0.0.0.0"),
 			Port:            envInt("APP_PORT", 8080),
 			ReadTimeout:     envDuration("APP_READ_TIMEOUT", 10*time.Second),
@@ -261,7 +263,9 @@ func (c Config) validateSecurity() []string {
 		problems = append(problems, "SCANNER_MAX_REDIRECTS harus berada pada rentang 0-5")
 	}
 	if c.Scanner.AllowLabTargets {
-		if !safefetch.IsLabEnvironment(c.App.Environment) {
+		if !c.App.envExplicit {
+			problems = append(problems, "APP_ENV wajib disetel eksplisit (lab, development, atau test) jika ALLOW_LAB_TARGETS=true")
+		} else if !safefetch.IsLabEnvironment(c.App.Environment) {
 			problems = append(problems, "ALLOW_LAB_TARGETS hanya boleh aktif pada environment lab, development, atau test")
 		}
 		hosts, hostPorts, err := safefetch.ValidateLabHosts(c.Scanner.LabAllowedHosts)

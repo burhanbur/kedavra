@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -459,6 +460,40 @@ func TestMultiHopRedirectStripsSensitiveHeadersAfterLeavingOrigin(t *testing.T) 
 			}
 			if len(leaked) > 0 {
 				t.Fatalf("sensitive headers leaked: %v", leaked)
+			}
+		})
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b string
+		want bool
+	}{
+		{name: "exact same", a: "http://example.com/a", b: "http://example.com/b", want: true},
+		{name: "case insensitive and default http port", a: "http://EXAMPLE.COM/a", b: "http://example.com:80/b", want: true},
+		{name: "default https port", a: "https://example.com/a", b: "https://example.com:443/b", want: true},
+		{name: "canonical ipv6 compression", a: "http://[2001:0db8::1]:8080/a", b: "http://[2001:db8::1]:8080/b", want: true},
+		{name: "ipv4 vs ipv4-mapped ipv6 must differ", a: "http://127.0.0.1:80/a", b: "http://[::ffff:127.0.0.1]:80/b", want: false},
+		{name: "trailing dot must differ", a: "http://example.com/a", b: "http://example.com./b", want: false},
+		{name: "scheme downgrade differs", a: "https://example.com/a", b: "http://example.com/b", want: false},
+		{name: "different port differs", a: "http://example.com:80/a", b: "http://example.com:8080/b", want: false},
+		{name: "different host differs", a: "http://a.example.com/a", b: "http://b.example.com/b", want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ua, err := url.Parse(tc.a)
+			if err != nil {
+				t.Fatalf("parse a: %v", err)
+			}
+			ub, err := url.Parse(tc.b)
+			if err != nil {
+				t.Fatalf("parse b: %v", err)
+			}
+			if got := sameOrigin(ua, ub); got != tc.want {
+				t.Fatalf("sameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 			}
 		})
 	}

@@ -458,11 +458,24 @@ func sameOrigin(a, b *url.URL) bool {
 	if sa != sb {
 		return false
 	}
-	ha, hb := normalizeHost(a.Hostname()), normalizeHost(b.Hostname())
-	if ha != hb {
+	ha, hb := normalizeOriginHost(a.Hostname()), normalizeOriginHost(b.Hostname())
+	if ha == "" || hb == "" || ha != hb {
 		return false
 	}
 	pa, errA := effectivePort(sa, a.Port())
 	pb, errB := effectivePort(sb, b.Port())
 	return errA == nil && errB == nil && pa == pb
+}
+
+// normalizeOriginHost compares HTTP origins without dial-layer transforms
+// (does NOT unmap ::ffff:0:0/96 or strip trailing DNS dots).
+func normalizeOriginHost(host string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.String()
+	}
+	return h
 }
