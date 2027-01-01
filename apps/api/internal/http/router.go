@@ -5,6 +5,7 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	httpmiddleware "github.com/bmafazi/kedavra/apps/api/internal/http/middleware"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
@@ -22,6 +23,7 @@ type Routes struct {
 	User              *user.Handler
 	RBAC              *rbac.Handler
 	AuditLog          *auditlog.Handler
+	Asset             *asset.Handler
 	RateLimit         fiber.Handler
 	Authenticate      fiber.Handler
 	RequirePermission permissionMiddleware
@@ -48,6 +50,7 @@ func Register(app *fiber.App, cfg config.Config, routes Routes) {
 	user.RegisterRoutes(api, routes.User, routes.Authenticate, userPermissionMiddleware(routes.RequirePermission))
 	rbac.RegisterRoutes(api, routes.RBAC, routes.Authenticate, rbacPermissionMiddleware(routes.RequirePermission))
 	auditlog.RegisterRoutes(api, routes.AuditLog, routes.Authenticate, auditLogPermissionMiddleware(routes.RequirePermission))
+	asset.RegisterRoutes(api, routes.Asset, routes.Authenticate, assetPermissionMiddleware(routes.RequirePermission))
 }
 
 func userPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
@@ -59,5 +62,9 @@ func rbacPermissionMiddleware(require permissionMiddleware) func(string) fiber.H
 }
 
 func auditLogPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
+	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
+}
+
+func assetPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
 	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
 }

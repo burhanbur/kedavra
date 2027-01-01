@@ -621,6 +621,136 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /api/v1/assets:
+    get:
+      tags: [Assets]
+      summary: Daftar website/aplikasi target
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: per_page, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: environment, schema: { type: string, enum: [production, staging, development, lab] } }
+        - { in: query, name: app_stack, schema: { type: string, enum: [laravel, go_fiber, react, wordpress, ojs, codeigniter3, express, other] } }
+        - { in: query, name: verification_status, schema: { type: string, enum: [unverified, pending, verified, failed] } }
+      responses:
+        "200":
+          description: Data website berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetListEnvelope" }
+        "400":
+          description: Parameter query tidak valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401":
+          description: Tidak terautentikasi.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: Membutuhkan permission assets.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    post:
+      tags: [Assets]
+      summary: Tambah website/aplikasi target baru
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetCreateRequest" }
+      responses:
+        "201":
+          description: Website berhasil ditambahkan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetEnvelope" }
+        "400":
+          description: URL atau input tidak valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Hostname dan environment sudah terdaftar.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi field gagal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/assets/{id}:
+    get:
+      tags: [Assets]
+      summary: Detail website/aplikasi target
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Detail website berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetEnvelope" }
+        "404":
+          description: Asset tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    patch:
+      tags: [Assets]
+      summary: Ubah data website (mengubah URL/environment me-reset status verifikasi)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetUpdateRequest" }
+      responses:
+        "200":
+          description: Website berhasil diperbarui.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetEnvelope" }
+        "404":
+          description: Asset tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Hostname dan environment sudah terdaftar.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    delete:
+      tags: [Assets]
+      summary: Hapus website secara soft delete
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Website berhasil dihapus.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+        "404":
+          description: Asset tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
@@ -1084,3 +1214,64 @@ components:
                 $ref: "#/components/schemas/AuditLogData"
             meta:
               $ref: "#/components/schemas/PaginationMeta"
+    AssetData:
+      type: object
+      required: [id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id, tags, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        base_url: { type: string, format: uri }
+        hostname: { type: string }
+        environment: { type: string, enum: [production, staging, development, lab] }
+        app_stack: { type: string, enum: [laravel, go_fiber, react, wordpress, ojs, codeigniter3, express, other] }
+        proxy_type: { type: string, enum: [none, nginx, apache2, haproxy, cloudflare, other] }
+        criticality: { type: string, enum: [low, medium, high, critical] }
+        verification_status: { type: string, enum: [unverified, pending, verified, failed] }
+        verified_at: { type: string, format: date-time, nullable: true }
+        owner_id: { type: string, format: uuid }
+        active_scan_approved_by: { type: string, format: uuid, nullable: true }
+        active_scan_approved_at: { type: string, format: date-time, nullable: true }
+        health_score: { type: integer, minimum: 0, maximum: 100, nullable: true }
+        last_scan_at: { type: string, format: date-time, nullable: true }
+        tags: { type: array, items: { type: string } }
+        notes: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    AssetCreateRequest:
+      type: object
+      required: [name, base_url, environment, app_stack, proxy_type, criticality]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 150 }
+        base_url: { type: string, maxLength: 512 }
+        environment: { type: string, enum: [production, staging, development, lab] }
+        app_stack: { type: string, enum: [laravel, go_fiber, react, wordpress, ojs, codeigniter3, express, other] }
+        proxy_type: { type: string, enum: [none, nginx, apache2, haproxy, cloudflare, other] }
+        criticality: { type: string, enum: [low, medium, high, critical] }
+        tags: { type: array, maxItems: 20, items: { type: string, maxLength: 40 } }
+        notes: { type: string, maxLength: 2000, nullable: true }
+    AssetUpdateRequest:
+      type: object
+      properties:
+        name: { type: string, minLength: 1, maxLength: 150 }
+        base_url: { type: string, maxLength: 512 }
+        environment: { type: string, enum: [production, staging, development, lab] }
+        app_stack: { type: string, enum: [laravel, go_fiber, react, wordpress, ojs, codeigniter3, express, other] }
+        proxy_type: { type: string, enum: [none, nginx, apache2, haproxy, cloudflare, other] }
+        criticality: { type: string, enum: [low, medium, high, critical] }
+        tags: { type: array, maxItems: 20, items: { type: string, maxLength: 40 } }
+        notes: { type: string, maxLength: 2000, nullable: true }
+    AssetEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AssetData" }
+    AssetListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/AssetData" }
+            meta: { $ref: "#/components/schemas/PaginationMeta" }
