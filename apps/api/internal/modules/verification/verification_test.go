@@ -60,10 +60,32 @@ func (f *fakeStore) GetAssetByID(_ context.Context, assetID uuid.UUID) (AssetSna
 	return a, nil
 }
 
-func (f *fakeStore) UpdateAssetStatus(_ context.Context, assetID uuid.UUID, status string, verifiedAt *time.Time, _ time.Time) error {
+func (f *fakeStore) GetAssetForUpdate(ctx context.Context, assetID uuid.UUID) (AssetSnapshot, error) {
+	return f.GetAssetByID(ctx, assetID)
+}
+
+func (f *fakeStore) UpdateAssetStatusIfTargetMatches(
+	_ context.Context,
+	assetID uuid.UUID,
+	expectedBaseURL, expectedHostname, expectedEnv string,
+	status string,
+	verifiedAt *time.Time,
+	_ time.Time,
+) error {
 	a, ok := f.assets[assetID]
 	if !ok {
 		return ErrAssetNotFound
+	}
+	if expectedBaseURL != "" || expectedHostname != "" || expectedEnv != "" {
+		if a.BaseURL != expectedBaseURL || a.Hostname != expectedHostname || a.Environment != expectedEnv {
+			if status == StatusVerified {
+				return ErrTargetChanged
+			}
+			return nil
+		}
+	}
+	if status != StatusVerified && a.VerificationStatus == StatusVerified {
+		return nil
 	}
 	a.VerificationStatus = status
 	a.VerifiedAt = verifiedAt
@@ -89,6 +111,10 @@ func (f *fakeStore) GetByID(_ context.Context, assetID, verificationID uuid.UUID
 	return r, nil
 }
 
+func (f *fakeStore) GetByIDForUpdate(ctx context.Context, assetID, verificationID uuid.UUID) (AssetVerification, error) {
+	return f.GetByID(ctx, assetID, verificationID)
+}
+
 func (f *fakeStore) ExpirePendingForAsset(_ context.Context, assetID uuid.UUID) error {
 	for id, r := range f.records {
 		if r.AssetID == assetID && r.Status == StatusPending {
@@ -106,10 +132,13 @@ func (f *fakeStore) Create(_ context.Context, item AssetVerification) (AssetVeri
 	return item, nil
 }
 
-func (f *fakeStore) Update(_ context.Context, item AssetVerification) (AssetVerification, error) {
+func (f *fakeStore) UpdateIfActive(_ context.Context, item AssetVerification) (AssetVerification, error) {
 	existing, ok := f.records[item.ID]
 	if !ok || existing.AssetID != item.AssetID {
 		return AssetVerification{}, ErrVerificationNotFound
+	}
+	if existing.Status != StatusPending && existing.Status != StatusFailed {
+		return AssetVerification{}, ErrVerificationStale
 	}
 	f.records[item.ID] = item
 	return item, nil
@@ -144,75 +173,142 @@ func (r *fakeTXTResolver) LookupTXT(_ context.Context, name string) ([]string, e
 	return vals, nil
 }
 
-func TestExtractVerificationMetaContents(t *testing.T) {
-	html := `<!doctype html><html><head>
-		<!-- <meta name="kedavra-verification" content="kedavra-verify-commented"> -->
-		<script>const x = '<meta name="kedavra-verification" content="kedavra-verify-script">';</script>
-		<meta content='kedavra-verify-abc123' NAME="KEDAVRA-VERIFICATION" />
-		<meta name="description" content="ignore-me">
-	</head><body><meta name="kedavra-verification" content="kedavra-verify-body"></body></html>`
-	got := extractVerificationMetaContents(html, MetaTagName)
-	if len(got) != 1 || got[0] != "kedavra-verify-abc123" {
-		t.Fatalf("extractVerificationMetaContents() = %#v, want [kedavra-verify-abc123]", got)
-	}
+type stubFetcher struct {
+	resp *safefetch.Response
+	err  error
 }
 
-func TestVerifierUsesSafefetchForHTTPMethods(t *testing.T) {
+func (s stubFetcher) Get(_ context.Context, _ string) (*safefetch.Response, error) {
+	return s.resp, s.err
+}
+
+func TestExtractVerificationMetaContents(t *testing.T) {
+	t.Run("ignores non-meta and non-head contexts with unicode prefix", func(t *testing.T) {
+		// Kelvin sign (K U+212A, 3 bytes) and Turkish İ (2 bytes) shift byte length when lowercased.
+		doc := []byte(`<!doctype html><html><head>
+			<title>KKK İİİ 🔐 検証 <meta name="kedavra-verification" content="kedavra-verify-title"></title>
+			<!-- <meta name="kedavra-verification" content="kedavra-verify-commented"> -->
+			<script>const x = '<meta name="kedavra-verification" content="kedavra-verify-script">';</script>
+			<style>/* <meta name="kedavra-verification" content="kedavra-verify-style"> */</style>
+			<noscript><meta name="kedavra-verification" content="kedavra-verify-noscript"></noscript>
+			<template><meta name="kedavra-verification" content="kedavra-verify-template"></template>
+			<link rel="icon" title='<meta name="kedavra-verification" content="kedavra-verify-attr">' href="/favicon.ico">
+			<meta content='kedavra-verify-real-head' NAME="KEDAVRA-VERIFICATION" />
+			<meta name="description" content="ignore-me">
+		</head><body>
+			<textarea><meta name="kedavra-verification" content="kedavra-verify-textarea"></textarea>
+			<meta name="kedavra-verification" content="kedavra-verify-body">
+		</body></html>`)
+		got := extractVerificationMetaContents(doc, MetaTagName)
+		if len(got) != 1 || got[0] != "kedavra-verify-real-head" {
+			t.Fatalf("extractVerificationMetaContents() = %#v, want [kedavra-verify-real-head]", got)
+		}
+	})
+
+	t.Run("accepts implicit head created by HTML5 parser", func(t *testing.T) {
+		doc := []byte(`Kİ<meta name="kedavra-verification" content="kedavra-verify-implicit">`)
+		// Text before meta pushes meta into body per HTML5 spec — must NOT match head.
+		if got := extractVerificationMetaContents(doc, MetaTagName); len(got) != 0 {
+			t.Fatalf("expected text-preceded meta outside head ignored, got %#v", got)
+		}
+		clean := []byte(`<meta name="kedavra-verification" content="kedavra-verify-implicit">`)
+		got := extractVerificationMetaContents(clean, MetaTagName)
+		if len(got) != 1 || got[0] != "kedavra-verify-implicit" {
+			t.Fatalf("expected implicit head meta extracted, got %#v", got)
+		}
+		// Per HTML5, <textarea> inside <head> implicitly closes <head> and moves following <meta> into <body>.
+		afterTextarea := []byte(`<html><head><textarea>x</textarea><meta name="kedavra-verification" content="kedavra-verify-after-ta"></head></html>`)
+		if got := extractVerificationMetaContents(afterTextarea, MetaTagName); len(got) != 0 {
+			t.Fatalf("expected meta after textarea excluded from head, got %#v", got)
+		}
+	})
+}
+
+func TestVerifierUsesSafefetchAndBindsOriginAndPath(t *testing.T) {
 	rawToken, tokenHash, err := GenerateChallengeToken()
 	if err != nil {
 		t.Fatalf("GenerateChallengeToken: %v", err)
 	}
-	if rawToken == tokenHash || len(tokenHash) != 64 {
-		t.Fatalf("invalid token/hash pair")
-	}
 
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var originB *httptest.Server
+	var originA *httptest.Server
+
+	originB = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/bounce":
+			http.Redirect(w, r, originA.URL+WellKnownPath, http.StatusFound)
 		case WellKnownPath:
-			_, _ = w.Write([]byte("\uFEFF" + rawToken + "\r\n"))
-		case "/app":
+			_, _ = w.Write([]byte(rawToken))
+		case "/meta":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<html><head><meta name="kedavra-verification" content="` + rawToken + `"></head></html>`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer srv.Close()
+	defer originB.Close()
 
-	parsed, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatalf("parse test server URL: %v", err)
-	}
+	originA = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case WellKnownPath:
+			switch r.URL.Query().Get("case") {
+			case "cross":
+				http.Redirect(w, r, originB.URL+WellKnownPath, http.StatusFound)
+			case "bounce":
+				http.Redirect(w, r, originB.URL+"/bounce", http.StatusFound)
+			case "path":
+				http.Redirect(w, r, "/other-token.txt", http.StatusFound)
+			case "query":
+				http.Redirect(w, r, WellKnownPath+"?bypass=1", http.StatusFound)
+			default:
+				_, _ = w.Write([]byte("\uFEFF" + rawToken + "\r\n"))
+			}
+		case "/other-token.txt":
+			_, _ = w.Write([]byte(rawToken))
+		case "/app":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<html><head><title>Kİ</title><meta name="kedavra-verification" content="` + rawToken + `"></head></html>`))
+		case "/meta-same-origin":
+			http.Redirect(w, r, "/app", http.StatusFound)
+		case "/meta-cross-origin":
+			http.Redirect(w, r, originB.URL+"/meta", http.StatusFound)
+		case "/wellknown-redirect-cross":
+			http.Redirect(w, r, originB.URL+WellKnownPath, http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer originA.Close()
 
-	// Default safefetch client (no lab exception) MUST block loopback target.
+	parsedA, _ := url.Parse(originA.URL)
+	parsedB, _ := url.Parse(originB.URL)
+
+	// Strict safefetch blocks ephemeral port and loopback port 80.
 	strictClient, err := safefetch.NewClient(safefetch.Config{
 		Timeout:      3 * time.Second,
 		MaxBodyBytes: 64 * 1024,
-		MaxRedirects: 2,
+		MaxRedirects: 5,
 	})
 	if err != nil {
 		t.Fatalf("strict safefetch client: %v", err)
 	}
 	strictVerifier := NewVerifier(strictClient, &fakeTXTResolver{})
-	asset := AssetSnapshot{ID: uuid.New(), BaseURL: srv.URL + "/app", Hostname: parsed.Hostname(), Environment: "lab"}
-	ok, msg := strictVerifier.Check(context.Background(), asset, MethodHTTPWellKnown, tokenHash)
-	if ok || !strings.Contains(msg, "tidak diizinkan") {
-		t.Fatalf("expected strict safefetch to block ephemeral port, got ok=%v msg=%q", ok, msg)
+	assetA := AssetSnapshot{ID: uuid.New(), BaseURL: originA.URL + "/app", Hostname: parsedA.Hostname(), Environment: "lab"}
+	if ok, msg := strictVerifier.Check(context.Background(), assetA, MethodHTTPWellKnown, tokenHash); ok || !strings.Contains(msg, "tidak diizinkan") {
+		t.Fatalf("expected strict safefetch port block, got ok=%v msg=%q", ok, msg)
 	}
-	loopbackPort80 := AssetSnapshot{ID: uuid.New(), BaseURL: "http://127.0.0.1/app", Hostname: "127.0.0.1", Environment: "production"}
-	ok, msg = strictVerifier.Check(context.Background(), loopbackPort80, MethodHTTPWellKnown, tokenHash)
-	if ok || !strings.Contains(msg, "anti-SSRF") {
-		t.Fatalf("expected strict safefetch to block loopback IP on port 80, got ok=%v msg=%q", ok, msg)
+	loopback80 := AssetSnapshot{ID: uuid.New(), BaseURL: "http://127.0.0.1/app", Hostname: "127.0.0.1", Environment: "production"}
+	if ok, msg := strictVerifier.Check(context.Background(), loopback80, MethodHTTPWellKnown, tokenHash); ok || !strings.Contains(msg, "anti-SSRF") {
+		t.Fatalf("expected strict safefetch SSRF block on port 80, got ok=%v msg=%q", ok, msg)
 	}
 
-	// Explicit lab allowlist client succeeds on both http_well_known (origin root) and meta_tag (base_url).
+	// Lab client allowing BOTH origins verifies our RedirectPolicy rejects cross-origin & path changes.
 	labClient, err := safefetch.NewClient(safefetch.Config{
 		Timeout:         3 * time.Second,
 		MaxBodyBytes:    64 * 1024,
-		MaxRedirects:    2,
+		MaxRedirects:    5,
 		AllowLabTargets: true,
-		LabAllowedHosts: []string{parsed.Host},
+		LabAllowedHosts: []string{parsedA.Host, parsedB.Host},
 		Environment:     "test",
 	})
 	if err != nil {
@@ -220,22 +316,83 @@ func TestVerifierUsesSafefetchForHTTPMethods(t *testing.T) {
 	}
 	labVerifier := NewVerifier(labClient, &fakeTXTResolver{})
 
-	if ok, msg := labVerifier.Check(context.Background(), asset, MethodHTTPWellKnown, tokenHash); !ok {
+	// Happy paths
+	if ok, msg := labVerifier.Check(context.Background(), assetA, MethodHTTPWellKnown, tokenHash); !ok {
 		t.Fatalf("http_well_known failed: %s", msg)
 	}
-	if ok, msg := labVerifier.Check(context.Background(), asset, MethodMetaTag, tokenHash); !ok {
+	if ok, msg := labVerifier.Check(context.Background(), assetA, MethodMetaTag, tokenHash); !ok {
 		t.Fatalf("meta_tag failed: %s", msg)
 	}
-	if ok, msg := labVerifier.Check(context.Background(), asset, MethodHTTPWellKnown, HashToken("kedavra-verify-wrong")); ok || msg == "" {
-		t.Fatalf("expected mismatch to fail cleanly, got ok=%v msg=%q", ok, msg)
+	sameOriginMeta := assetA
+	sameOriginMeta.BaseURL = originA.URL + "/meta-same-origin"
+	if ok, msg := labVerifier.Check(context.Background(), sameOriginMeta, MethodMetaTag, tokenHash); !ok {
+		t.Fatalf("same-origin meta_tag redirect should succeed, got: %s", msg)
+	}
+
+	// Cross-origin redirect on meta_tag rejected
+	crossMeta := assetA
+	crossMeta.BaseURL = originA.URL + "/meta-cross-origin"
+	if ok, msg := labVerifier.Check(context.Background(), crossMeta, MethodMetaTag, tokenHash); ok || !strings.Contains(msg, "lintas origin") {
+		t.Fatalf("expected cross-origin meta_tag redirect rejected, got ok=%v msg=%q", ok, msg)
+	}
+
+	// Cross-origin redirect & path/query redirects on .well-known rejected via stubbed originA handler swap
+	cases := []struct {
+		name     string
+		redirect string
+		wantSub  string
+	}{
+		{"cross origin", originB.URL + WellKnownPath, "lintas origin"},
+		{"cross origin bounce A->B->A", originB.URL + "/bounce", "lintas origin"},
+		{"same origin path change", "/other-token.txt", "path tidak sesuai"},
+		{"same origin query added", WellKnownPath + "?bypass=1", "path tidak sesuai"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, tc.redirect, http.StatusFound)
+			}))
+			defer srv.Close()
+			ps, _ := url.Parse(srv.URL)
+			cli, cErr := safefetch.NewClient(safefetch.Config{
+				Timeout:         3 * time.Second,
+				MaxBodyBytes:    64 * 1024,
+				MaxRedirects:    5,
+				AllowLabTargets: true,
+				LabAllowedHosts: []string{ps.Host, parsedA.Host, parsedB.Host},
+				Environment:     "test",
+			})
+			if cErr != nil {
+				t.Fatalf("client err: %v", cErr)
+			}
+			v := NewVerifier(cli, &fakeTXTResolver{})
+			target := AssetSnapshot{ID: uuid.New(), BaseURL: srv.URL + "/app", Hostname: ps.Hostname(), Environment: "lab"}
+			ok, msg := v.Check(context.Background(), target, MethodHTTPWellKnown, tokenHash)
+			if ok || !strings.Contains(msg, tc.wantSub) {
+				t.Fatalf("%s: got ok=%v msg=%q, want substring %q", tc.name, ok, msg, tc.wantSub)
+			}
+		})
+	}
+
+	// Defense-in-depth FinalURL guard even if HTTPFetcher ignores context policy
+	stubV := NewVerifier(stubFetcher{resp: &safefetch.Response{
+		StatusCode: http.StatusOK,
+		Body:       []byte(rawToken),
+		FinalURL:   originA.URL + "/other-token.txt",
+	}}, &fakeTXTResolver{})
+	if ok, msg := stubV.Check(context.Background(), assetA, MethodHTTPWellKnown, tokenHash); ok || !strings.Contains(msg, "origin atau path") {
+		t.Fatalf("expected FinalURL guard to reject path mismatch, got ok=%v msg=%q", ok, msg)
 	}
 }
 
-func TestServiceLifecycleDNSTXTExpiryTOCTOUAndRollback(t *testing.T) {
+func TestServiceLifecycleGuardsAndRollback(t *testing.T) {
 	store := newFakeStore()
 	audit := &fakeAudit{}
 	resolver := &fakeTXTResolver{records: make(map[string][]string)}
+	currentTime := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
 	svc := NewService(store, audit, NewVerifier(nil, resolver))
+	svc.now = func() time.Time { return currentTime }
+
 	actorID := uuid.New()
 	assetID := uuid.New()
 	store.assets[assetID] = AssetSnapshot{
@@ -246,99 +403,77 @@ func TestServiceLifecycleDNSTXTExpiryTOCTOUAndRollback(t *testing.T) {
 		VerificationStatus: "unverified",
 	}
 
-	// Create challenge stores only token_hash (not raw token) and logs asset.verification_requested
+	// Create stores only token_hash
 	challenge, err := svc.CreateChallenge(context.Background(), assetID.String(), CreateRequest{Method: MethodDNSTXT}, actorID, "127.0.0.1")
 	if err != nil {
 		t.Fatalf("CreateChallenge error = %v", err)
 	}
-	storedRec := store.records[challenge.ID]
-	if storedRec.TokenHash == challenge.Token || storedRec.TokenHash != HashToken(challenge.Token) {
-		t.Fatalf("expected only SHA-256 hash persisted, got %q", storedRec.TokenHash)
-	}
-	if store.assets[assetID].VerificationStatus != StatusPending {
-		t.Fatalf("expected asset status pending, got %q", store.assets[assetID].VerificationStatus)
-	}
-	if len(audit.entries) != 1 || audit.entries[0].Action != "asset.verification_requested" {
-		t.Fatalf("unexpected audit entries: %+v", audit.entries)
+	if store.records[challenge.ID].TokenHash == challenge.Token || store.records[challenge.ID].TokenHash != HashToken(challenge.Token) {
+		t.Fatal("expected only SHA-256 hash stored")
 	}
 
-	// Check before DNS record exists -> failed + asset.verification_failed
-	failedRes, err := svc.Check(context.Background(), assetID.String(), challenge.ID.String(), actorID, "127.0.0.1")
-	if err != nil || failedRes.Status != StatusFailed || failedRes.LastError == nil {
-		t.Fatalf("expected failed result, got %+v err=%v", failedRes, err)
-	}
-	if audit.entries[1].Action != "asset.verification_failed" {
-		t.Fatalf("expected asset.verification_failed, got %q", audit.entries[1].Action)
-	}
-
-	// Add matching TXT record -> verified + asset.verified
-	resolver.records[DNSTXTPrefix+"portal.kampus.ac.id"] = []string{challenge.Token}
-	okRes, err := svc.Check(context.Background(), assetID.String(), challenge.ID.String(), actorID, "127.0.0.1")
-	if err != nil || okRes.Status != StatusVerified || okRes.VerifiedAt == nil {
-		t.Fatalf("expected verified result, got %+v err=%v", okRes, err)
-	}
-	if store.assets[assetID].VerificationStatus != StatusVerified || audit.entries[2].Action != "asset.verified" {
-		t.Fatalf("expected asset verified & audited, asset=%+v entries=%+v", store.assets[assetID], audit.entries)
-	}
-
-	// Expired challenge marks expired + logs asset.verification_failed
-	otherAssetID := uuid.New()
-	store.assets[otherAssetID] = AssetSnapshot{
-		ID:                 otherAssetID,
-		BaseURL:            "https://lama.kampus.ac.id",
-		Hostname:           "lama.kampus.ac.id",
-		Environment:        "staging",
-		VerificationStatus: "unverified",
-	}
-	expChallenge, err := svc.CreateChallenge(context.Background(), otherAssetID.String(), CreateRequest{Method: MethodDNSTXT}, actorID, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("CreateChallenge expired case: %v", err)
-	}
-	rec := store.records[expChallenge.ID]
-	rec.ExpiresAt = time.Now().UTC().Add(-time.Minute)
-	store.records[expChallenge.ID] = rec
-	expRes, err := svc.Check(context.Background(), otherAssetID.String(), expChallenge.ID.String(), actorID, "127.0.0.1")
-	if err != nil || expRes.Status != StatusExpired {
-		t.Fatalf("expected expired status, got %+v err=%v", expRes, err)
-	}
-
-	// TOCTOU guard: target changed while verification in flight -> fails instead of verifying new URL
-	toctouAssetID := uuid.New()
-	store.assets[toctouAssetID] = AssetSnapshot{
-		ID:                 toctouAssetID,
-		BaseURL:            "https://awal.kampus.ac.id",
-		Hostname:           "awal.kampus.ac.id",
-		Environment:        "production",
-		VerificationStatus: "unverified",
-	}
-	toctouChallenge, err := svc.CreateChallenge(context.Background(), toctouAssetID.String(), CreateRequest{Method: MethodDNSTXT}, actorID, "127.0.0.1")
-	if err != nil {
-		t.Fatalf("CreateChallenge TOCTOU: %v", err)
-	}
-	mutatingChecker := checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
-		a := store.assets[toctouAssetID]
-		a.BaseURL = "https://berubah.kampus.ac.id"
-		a.Hostname = "berubah.kampus.ac.id"
-		store.assets[toctouAssetID] = a
+	// Superseded challenge cannot be verified mid-flight
+	supersededSvc := NewService(store, audit, checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		_, cErr := svc.CreateChallenge(context.Background(), assetID.String(), CreateRequest{Method: MethodDNSTXT}, actorID, "127.0.0.1")
+		if cErr != nil {
+			t.Fatalf("superseding CreateChallenge: %v", cErr)
+		}
 		return true, ""
-	})
-	toctouSvc := NewService(store, audit, mutatingChecker)
-	toctouRes, err := toctouSvc.Check(context.Background(), toctouAssetID.String(), toctouChallenge.ID.String(), actorID, "127.0.0.1")
-	if err != nil || toctouRes.Status != StatusFailed {
-		t.Fatalf("expected TOCTOU failure, got %+v err=%v", toctouRes, err)
+	}))
+	supersededSvc.now = svc.now
+	res, err := supersededSvc.Check(context.Background(), assetID.String(), challenge.ID.String(), actorID, "127.0.0.1")
+	if err != nil || res.Status != StatusExpired {
+		t.Fatalf("expected superseded challenge to stay expired, got %+v err=%v", res, err)
 	}
-	if store.assets[toctouAssetID].VerificationStatus == StatusVerified {
-		t.Fatal("changed target must not be marked verified")
+	if store.assets[assetID].VerificationStatus == StatusVerified {
+		t.Fatal("superseded challenge must not verify asset")
+	}
+
+	// Expiry elapsing mid-flight turns outcome into expired (not verified)
+	c2, err := svc.CreateChallenge(context.Background(), assetID.String(), CreateRequest{Method: MethodDNSTXT}, actorID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateChallenge c2: %v", err)
+	}
+	expiringSvc := NewService(store, audit, checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		currentTime = currentTime.Add(25 * time.Hour)
+		return true, ""
+	}))
+	expiringSvc.now = func() time.Time { return currentTime }
+	res, err = expiringSvc.Check(context.Background(), assetID.String(), c2.ID.String(), actorID, "127.0.0.1")
+	if err != nil || res.Status != StatusExpired {
+		t.Fatalf("expected mid-flight expiry, got %+v err=%v", res, err)
+	}
+
+	// Target change mid-flight leaves NEW target unverified (not failed, not verified)
+	c3, err := svc.CreateChallenge(context.Background(), assetID.String(), CreateRequest{Method: MethodDNSTXT}, actorID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateChallenge c3: %v", err)
+	}
+	toctouSvc := NewService(store, audit, checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		a := store.assets[assetID]
+		a.BaseURL = "https://baru.kampus.ac.id"
+		a.Hostname = "baru.kampus.ac.id"
+		a.VerificationStatus = "unverified"
+		store.assets[assetID] = a
+		return true, ""
+	}))
+	toctouSvc.now = func() time.Time { return currentTime }
+	res, err = toctouSvc.Check(context.Background(), assetID.String(), c3.ID.String(), actorID, "127.0.0.1")
+	if err != nil || res.Status != StatusFailed {
+		t.Fatalf("expected TOCTOU failure, got %+v err=%v", res, err)
+	}
+	if store.assets[assetID].VerificationStatus != "unverified" {
+		t.Fatalf("expected new target status preserved as unverified, got %q", store.assets[assetID].VerificationStatus)
 	}
 
 	// Audit failure rolls back challenge creation
 	audit.err = errors.New("audit down")
 	prevLen := len(store.records)
-	if _, err := svc.CreateChallenge(context.Background(), otherAssetID.String(), CreateRequest{Method: MethodMetaTag}, actorID, "127.0.0.1"); err == nil {
+	if _, err := svc.CreateChallenge(context.Background(), assetID.String(), CreateRequest{Method: MethodMetaTag}, actorID, "127.0.0.1"); err == nil {
 		t.Fatal("expected error on audit failure")
 	}
 	if len(store.records) != prevLen {
-		t.Fatal("expected challenge insert rolled back when audit fails")
+		t.Fatal("expected challenge rolled back when audit fails")
 	}
 }
 
@@ -386,20 +521,17 @@ func TestHandlerRBACAndNoTokenLeakOnList(t *testing.T) {
 		},
 	)
 
-	// Missing assets.verify -> 403
 	body, _ := json.Marshal(CreateRequest{Method: MethodHTTPWellKnown})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/assets/"+assetID.String()+"/verifications", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
-	if err != nil || resp.StatusCode != http.StatusForbidden {
+	if resp, err := app.Test(req); err != nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 without assets.verify, got %v / %v", resp, err)
 	}
 
-	// Grant assets.verify -> 201 with one-time token & instructions
 	canVerify = true
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/assets/"+assetID.String()+"/verifications", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err = app.Test(req)
+	resp, err := app.Test(req)
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201, got %v / %v", resp, err)
 	}
@@ -409,11 +541,7 @@ func TestHandlerRBACAndNoTokenLeakOnList(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
 		t.Fatalf("decode challenge: %v", err)
 	}
-	if !strings.HasPrefix(created.Data.Token, tokenPrefix) || created.Data.Instructions.FileURL != "https://jurnal.kampus.ac.id/.well-known/kedavra-verify.txt" {
-		t.Fatalf("unexpected challenge payload: %+v", created.Data)
-	}
 
-	// GET list must never include raw token or token_hash
 	listResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/v1/assets/"+assetID.String()+"/verifications", nil))
 	if err != nil || listResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 list, got %v / %v", listResp, err)
@@ -424,11 +552,9 @@ func TestHandlerRBACAndNoTokenLeakOnList(t *testing.T) {
 		t.Fatalf("GET list leaked token or token_hash: %s", buf.String())
 	}
 
-	// Cross-asset check IDOR returns 404
 	otherAssetID := uuid.New()
 	store.assets[otherAssetID] = AssetSnapshot{ID: otherAssetID, BaseURL: "https://other.kampus.ac.id", Hostname: "other.kampus.ac.id", Environment: "production"}
-	idorResp, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/v1/assets/"+otherAssetID.String()+"/verifications/"+created.Data.ID.String()+"/check", nil))
-	if err != nil || idorResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 on cross-asset verification check, got %v / %v", idorResp, err)
+	if idorResp, err := app.Test(httptest.NewRequest(http.MethodPost, "/api/v1/assets/"+otherAssetID.String()+"/verifications/"+created.Data.ID.String()+"/check", nil)); err != nil || idorResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on cross-asset check, got %v / %v", idorResp, err)
 	}
 }

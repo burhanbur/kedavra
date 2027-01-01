@@ -1,6 +1,7 @@
 package verification
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,10 +11,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strings"
-	"unicode"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 const tokenPrefix = "kedavra-verify-"
@@ -115,9 +118,20 @@ func (v *Verifier) checkWellKnown(ctx context.Context, baseURL, expectedHash str
 	if err != nil {
 		return false, "URL website tidak valid untuk pemeriksaan file verifikasi."
 	}
-	resp, err := v.httpClient.Get(ctx, fileURL)
+	expectedParsed, err := url.ParseRequestURI(fileURL)
+	if err != nil {
+		return false, "URL website tidak valid untuk pemeriksaan file verifikasi."
+	}
+	fetchCtx := safefetch.WithRedirectPolicy(ctx, safefetch.RedirectPolicy{
+		SameOriginOnly: true,
+		AllowedPath:    WellKnownPath,
+	})
+	resp, err := v.httpClient.Get(fetchCtx, fileURL)
 	if err != nil {
 		return false, mapSafeFetchError(err, "file verifikasi")
+	}
+	if !matchesFinalURL(resp.FinalURL, expectedParsed, WellKnownPath) {
+		return false, "Respons file verifikasi dialihkan ke origin atau path yang berbeda dan ditolak demi keamanan."
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false, fmt.Sprintf("File verifikasi belum dapat diakses (HTTP %d). Pastikan file berada di %s.", resp.StatusCode, WellKnownPath)
@@ -135,25 +149,54 @@ func (v *Verifier) checkMetaTag(ctx context.Context, baseURL, expectedHash strin
 	if v.httpClient == nil {
 		return false, "Layanan pemeriksaan HTTP belum tersedia."
 	}
-	resp, err := v.httpClient.Get(ctx, baseURL)
+	expectedParsed, err := url.ParseRequestURI(baseURL)
+	if err != nil {
+		return false, "URL website tidak valid untuk pemeriksaan halaman utama."
+	}
+	fetchCtx := safefetch.WithRedirectPolicy(ctx, safefetch.RedirectPolicy{
+		SameOriginOnly: true,
+	})
+	resp, err := v.httpClient.Get(fetchCtx, baseURL)
 	if err != nil {
 		return false, mapSafeFetchError(err, "halaman utama")
+	}
+	if !matchesFinalURL(resp.FinalURL, expectedParsed, "") {
+		return false, "Respons halaman utama dialihkan ke origin berbeda dan ditolak demi keamanan."
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false, fmt.Sprintf("Halaman utama belum dapat diakses (HTTP %d). Pastikan website aktif lalu coba lagi.", resp.StatusCode)
 	}
-	for _, value := range extractVerificationMetaContents(string(resp.Body), MetaTagName) {
+	for _, value := range extractVerificationMetaContents(resp.Body, MetaTagName) {
 		if matchesTokenHash(value, expectedHash) {
 			return true, ""
 		}
 	}
-	return false, fmt.Sprintf(`Tag <meta name="%s" content="..."> belum ditemukan atau nilainya tidak cocok pada halaman utama.`, MetaTagName)
+	return false, fmt.Sprintf(`Tag <meta name="%s" content="..."> belum ditemukan atau nilainya tidak cocok pada bagian <head> halaman utama.`, MetaTagName)
+}
+
+func matchesFinalURL(rawFinalURL string, expected *url.URL, requiredPath string) bool {
+	if rawFinalURL == "" || expected == nil {
+		return false
+	}
+	finalParsed, err := url.ParseRequestURI(rawFinalURL)
+	if err != nil {
+		return false
+	}
+	if !safefetch.SameOrigin(expected, finalParsed) {
+		return false
+	}
+	if requiredPath != "" && (finalParsed.EscapedPath() != requiredPath || finalParsed.RawQuery != "" || finalParsed.Fragment != "") {
+		return false
+	}
+	return true
 }
 
 func mapSafeFetchError(err error, targetLabel string) string {
 	switch {
+	case errors.Is(err, safefetch.ErrCrossOriginRedirect):
+		return fmt.Sprintf("Redirect lintas origin tidak diizinkan saat memeriksa %s. Pastikan URL mengarah langsung ke origin website ini.", targetLabel)
 	case errors.Is(err, safefetch.ErrBlockedTarget):
-		return fmt.Sprintf("Akses ke %s diblokir oleh kebijakan keamanan jaringan (anti-SSRF).", targetLabel)
+		return fmt.Sprintf("Akses ke %s diblokir oleh kebijakan keamanan jaringan (anti-SSRF atau redirect path tidak sesuai).", targetLabel)
 	case errors.Is(err, safefetch.ErrDisallowedPort):
 		return fmt.Sprintf("Port pada URL %s tidak diizinkan untuk pemeriksaan otomatis.", targetLabel)
 	case errors.Is(err, safefetch.ErrTooManyRedirects):
@@ -167,142 +210,57 @@ func mapSafeFetchError(err error, targetLabel string) string {
 	}
 }
 
-// extractVerificationMetaContents scans HTML <meta> tags inside <head> (or document before <body>),
-// skipping comments, <script>, and <style> blocks without backtracking regexes.
-func extractVerificationMetaContents(html, targetName string) []string {
-	lower := strings.ToLower(html)
-	targetName = strings.ToLower(targetName)
+// extractVerificationMetaContents parses the document using the standard HTML5 parser
+// and returns content values only from actual <meta> elements directly inside <head>.
+func extractVerificationMetaContents(rawHTML []byte, targetName string) []string {
+	doc, err := html.Parse(bytes.NewReader(rawHTML))
+	if err != nil {
+		return nil
+	}
+	head := findHeadElement(doc)
+	if head == nil {
+		return nil
+	}
 	var out []string
-	i := 0
-	n := len(html)
-
-	for i < n {
-		lt := strings.IndexByte(lower[i:], '<')
-		if lt < 0 {
-			break
-		}
-		i += lt
-		if strings.HasPrefix(lower[i:], "<!--") {
-			end := strings.Index(lower[i+4:], "-->")
-			if end < 0 {
-				break
-			}
-			i += 4 + end + 3
+	for child := head.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode || child.DataAtom != atom.Meta {
 			continue
 		}
-		if strings.HasPrefix(lower[i:], "</head") || strings.HasPrefix(lower[i:], "<body") {
-			break
-		}
-		if strings.HasPrefix(lower[i:], "<script") {
-			end := strings.Index(lower[i+7:], "</script")
-			if end < 0 {
-				break
+		var nameVal, contentVal string
+		var hasName, hasContent bool
+		for _, attr := range child.Attr {
+			if attr.Namespace != "" {
+				continue
 			}
-			i += 7 + end + 8
-			continue
-		}
-		if strings.HasPrefix(lower[i:], "<style") {
-			end := strings.Index(lower[i+6:], "</style")
-			if end < 0 {
-				break
+			switch strings.ToLower(attr.Key) {
+			case "name":
+				nameVal = attr.Val
+				hasName = true
+			case "content":
+				contentVal = attr.Val
+				hasContent = true
 			}
-			i += 6 + end + 7
-			continue
 		}
-		if strings.HasPrefix(lower[i:], "<meta") && i+5 < n && (unicode.IsSpace(rune(html[i+5])) || html[i+5] == '/' || html[i+5] == '>') {
-			tagEnd := findTagEnd(html, i+5)
-			if tagEnd < 0 {
-				break
-			}
-			attrs := parseHTMLAttrs(html[i+5 : tagEnd])
-			if strings.EqualFold(strings.TrimSpace(attrs["name"]), targetName) {
-				if content, ok := attrs["content"]; ok {
-					out = append(out, content)
-				}
-			}
-			i = tagEnd + 1
-			continue
+		if hasName && hasContent && strings.EqualFold(strings.TrimSpace(nameVal), targetName) {
+			out = append(out, contentVal)
 		}
-		i++
 	}
 	return out
 }
 
-func findTagEnd(s string, start int) int {
-	var quote byte
-	for i := start; i < len(s); i++ {
-		ch := s[i]
-		if quote != 0 {
-			if ch == quote {
-				quote = 0
+func findHeadElement(node *html.Node) *html.Node {
+	if node.Type == html.ElementNode && node.DataAtom == atom.Html {
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			if child.Type == html.ElementNode && child.DataAtom == atom.Head {
+				return child
 			}
-			continue
 		}
-		if ch == '"' || ch == '\'' {
-			quote = ch
-			continue
-		}
-		if ch == '>' {
-			return i
+		return nil
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if found := findHeadElement(child); found != nil {
+			return found
 		}
 	}
-	return -1
-}
-
-func parseHTMLAttrs(raw string) map[string]string {
-	attrs := make(map[string]string)
-	i := 0
-	n := len(raw)
-	for i < n {
-		for i < n && (unicode.IsSpace(rune(raw[i])) || raw[i] == '/') {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		nameStart := i
-		for i < n && !unicode.IsSpace(rune(raw[i])) && raw[i] != '=' && raw[i] != '/' {
-			i++
-		}
-		name := strings.ToLower(raw[nameStart:i])
-		for i < n && unicode.IsSpace(rune(raw[i])) {
-			i++
-		}
-		if i >= n || raw[i] != '=' {
-			if name != "" {
-				attrs[name] = ""
-			}
-			continue
-		}
-		i++ // skip '='
-		for i < n && unicode.IsSpace(rune(raw[i])) {
-			i++
-		}
-		if i >= n {
-			break
-		}
-		var val string
-		if raw[i] == '"' || raw[i] == '\'' {
-			quote := raw[i]
-			i++
-			valStart := i
-			for i < n && raw[i] != quote {
-				i++
-			}
-			val = raw[valStart:i]
-			if i < n {
-				i++
-			}
-		} else {
-			valStart := i
-			for i < n && !unicode.IsSpace(rune(raw[i])) && raw[i] != '/' {
-				i++
-			}
-			val = raw[valStart:i]
-		}
-		if name != "" {
-			attrs[name] = val
-		}
-	}
-	return attrs
+	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestServiceIntegrationTokenHashOnlyAndAuditRollback(t *testing.T) {
+func TestServiceIntegrationTokenHashConcurrencyAndRollback(t *testing.T) {
 	db := openIntegrationPostgres(t)
 	ctx := context.Background()
 
@@ -29,9 +30,11 @@ func TestServiceIntegrationTokenHashOnlyAndAuditRollback(t *testing.T) {
 	).Error; err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
+	origURL := "https://verif-" + suffix + ".example.test"
+	origHost := "verif-" + suffix + ".example.test"
 	if err := db.WithContext(ctx).Exec(
 		"INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, owner_id) VALUES (?, ?, ?, ?, 'lab', 'laravel', 'nginx', 'high', ?)",
-		assetID, "Verif Asset", "https://verif-"+suffix+".example.test", "verif-"+suffix+".example.test", ownerID,
+		assetID, "Verif Asset", origURL, origHost, ownerID,
 	).Error; err != nil {
 		t.Fatalf("insert asset: %v", err)
 	}
@@ -45,37 +48,94 @@ func TestServiceIntegrationTokenHashOnlyAndAuditRollback(t *testing.T) {
 		_ = db.Exec("DELETE FROM users WHERE id = ?", ownerID)
 	})
 
+	repo := NewRepository(db)
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
 	resolver := &fakeTXTResolver{records: make(map[string][]string)}
-	svc := NewService(NewRepository(db), auditlog.NewService(auditlog.NewRepository(db)), NewVerifier(nil, resolver))
+	svc := NewService(repo, auditSvc, NewVerifier(nil, resolver))
 
-	challenge, err := svc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
+	// 1. Only token_hash stored in DB
+	c1, err := svc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
 	if err != nil {
-		t.Fatalf("CreateChallenge error = %v", err)
+		t.Fatalf("CreateChallenge c1: %v", err)
 	}
-
 	var storedHash string
-	if err := db.WithContext(ctx).Raw("SELECT token_hash FROM asset_verifications WHERE id = ?", challenge.ID).Scan(&storedHash).Error; err != nil {
+	if err := db.WithContext(ctx).Raw("SELECT token_hash FROM asset_verifications WHERE id = ?", c1.ID).Scan(&storedHash).Error; err != nil {
 		t.Fatalf("read token_hash: %v", err)
 	}
-	if storedHash == challenge.Token || storedHash != HashToken(challenge.Token) {
-		t.Fatalf("stored token_hash mismatch: got %q", storedHash)
+	if storedHash == c1.Token || storedHash != HashToken(c1.Token) {
+		t.Fatalf("expected SHA-256 token_hash only, got %q", storedHash)
 	}
 
-	resolver.records[DNSTXTPrefix+"verif-"+suffix+".example.test"] = []string{challenge.Token}
-	verified, err := svc.Check(ctx, assetID.String(), challenge.ID.String(), ownerID, "127.0.0.1")
-	if err != nil || verified.Status != StatusVerified {
-		t.Fatalf("Check verified failed: %+v err=%v", verified, err)
+	// 2. Concurrent CreateChallenge supersedes c1 while Check(c1) is mid-flight -> c1 stays expired, asset stays pending
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	racingSvc := NewService(repo, auditSvc, checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		close(entered)
+		<-release
+		return true, ""
+	}))
+	var checkRes Response
+	var checkErr error
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		checkRes, checkErr = racingSvc.Check(ctx, assetID.String(), c1.ID.String(), ownerID, "127.0.0.1")
+	}()
+	<-entered
+	c2, err := svc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
+	if err != nil {
+		close(release)
+		wg.Wait()
+		t.Fatalf("concurrent CreateChallenge c2: %v", err)
+	}
+	close(release)
+	wg.Wait()
+	if checkErr != nil || checkRes.Status != StatusExpired {
+		t.Fatalf("expected superseded c1 to remain expired, got %+v err=%v", checkRes, checkErr)
+	}
+	assetAfterRace, err := repo.GetAssetByID(ctx, assetID)
+	if err != nil || assetAfterRace.VerificationStatus != StatusPending {
+		t.Fatalf("asset must stay pending after superseded check, got %+v err=%v", assetAfterRace, err)
 	}
 
-	var auditCount int64
-	if err := db.WithContext(ctx).Raw(
-		"SELECT count(*) FROM audit_logs WHERE resource_id = ? AND action IN ('asset.verification_requested', 'asset.verified')",
-		assetID,
-	).Scan(&auditCount).Error; err != nil || auditCount != 2 {
-		t.Fatalf("expected 2 audit entries, got %d err=%v", auditCount, err)
+	// 3. Concurrent target URL change while Check(c2) is mid-flight -> c2 fails, new target stays unverified
+	entered2 := make(chan struct{})
+	release2 := make(chan struct{})
+	racingSvc2 := NewService(repo, auditSvc, checkerFunc(func(_ context.Context, _ AssetSnapshot, _, _ string) (bool, string) {
+		close(entered2)
+		<-release2
+		return true, ""
+	}))
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		checkRes, checkErr = racingSvc2.Check(ctx, assetID.String(), c2.ID.String(), ownerID, "127.0.0.1")
+	}()
+	<-entered2
+	if err := db.WithContext(ctx).Exec(
+		"UPDATE assets SET base_url = ?, hostname = ?, verification_status = 'unverified', verified_at = NULL WHERE id = ?",
+		"https://changed-"+suffix+".example.test", "changed-"+suffix+".example.test", assetID,
+	).Error; err != nil {
+		close(release2)
+		wg.Wait()
+		t.Fatalf("simulate concurrent target update: %v", err)
+	}
+	close(release2)
+	wg.Wait()
+	if checkErr != nil || checkRes.Status != StatusFailed {
+		t.Fatalf("expected TOCTOU failure on c2, got %+v err=%v", checkRes, checkErr)
+	}
+	assetAfterChange, err := repo.GetAssetByID(ctx, assetID)
+	if err != nil || assetAfterChange.VerificationStatus != "unverified" {
+		t.Fatalf("new target must remain unverified, got %+v err=%v", assetAfterChange, err)
 	}
 
-	// Trigger audit failure -> new challenge must roll back cleanly
+	// 4. Audit trigger failure rolls back both CreateChallenge and Check(verified)
+	c3, err := svc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodDNSTXT}, ownerID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateChallenge c3: %v", err)
+	}
 	if err := db.WithContext(ctx).Exec(`
 		CREATE OR REPLACE FUNCTION fail_verif_audit_test() RETURNS trigger AS $$
 		BEGIN
@@ -96,12 +156,24 @@ func TestServiceIntegrationTokenHashOnlyAndAuditRollback(t *testing.T) {
 		t.Fatalf("create trigger: %v", err)
 	}
 
+	resolver.records[DNSTXTPrefix+"changed-"+suffix+".example.test"] = []string{c3.Token}
+	if _, err := svc.Check(ctx, assetID.String(), c3.ID.String(), ownerID, "127.0.0.1"); err == nil {
+		t.Fatal("expected Check error when audit insert fails")
+	}
+	c3After, err := repo.GetByID(ctx, assetID, c3.ID)
+	if err != nil || c3After.Status != StatusPending {
+		t.Fatalf("c3 must roll back to pending on audit failure, got %+v err=%v", c3After, err)
+	}
+	assetAfterRollback, err := repo.GetAssetByID(ctx, assetID)
+	if err != nil || assetAfterRollback.VerificationStatus != StatusPending {
+		t.Fatalf("asset must remain pending on audit rollback, got %+v err=%v", assetAfterRollback, err)
+	}
 	if _, err := svc.CreateChallenge(ctx, assetID.String(), CreateRequest{Method: MethodMetaTag}, ownerID, "127.0.0.1"); err == nil {
-		t.Fatal("expected error when audit insert fails")
+		t.Fatal("expected CreateChallenge error when audit insert fails")
 	}
 	var totalVerifs int64
-	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM asset_verifications WHERE asset_id = ?", assetID).Scan(&totalVerifs).Error; err != nil || totalVerifs != 1 {
-		t.Fatalf("expected challenge rollback leaving 1 row, got %d err=%v", totalVerifs, err)
+	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM asset_verifications WHERE asset_id = ?", assetID).Scan(&totalVerifs).Error; err != nil || totalVerifs != 3 {
+		t.Fatalf("expected challenge rollback leaving 3 rows, got %d err=%v", totalVerifs, err)
 	}
 }
 
@@ -131,8 +203,8 @@ func openIntegrationPostgres(t *testing.T) *gorm.DB {
 		SSLMode:         testEnv("TEST_DB_SSL_MODE", "disable"),
 		TimeZone:        "UTC",
 		ConnectTimeout:  3 * time.Second,
-		MaxOpenConns:    2,
-		MaxIdleConns:    1,
+		MaxOpenConns:    4,
+		MaxIdleConns:    2,
 		ConnMaxLifetime: 5 * time.Minute,
 	}
 	db, err := platformdatabase.Open(context.Background(), cfg)

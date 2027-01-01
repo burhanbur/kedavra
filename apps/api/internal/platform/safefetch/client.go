@@ -26,12 +26,13 @@ const (
 )
 
 var (
-	ErrInvalidConfig    = errors.New("safefetch invalid configuration")
-	ErrInvalidURL       = errors.New("safefetch invalid or disallowed URL")
-	ErrBlockedTarget    = errors.New("safefetch target blocked by SSRF guard")
-	ErrDisallowedPort   = errors.New("safefetch port not allowed")
-	ErrTooManyRedirects = errors.New("safefetch too many redirects")
-	ErrResponseTooLarge = errors.New("safefetch response body exceeds limit")
+	ErrInvalidConfig       = errors.New("safefetch invalid configuration")
+	ErrInvalidURL          = errors.New("safefetch invalid or disallowed URL")
+	ErrBlockedTarget       = errors.New("safefetch target blocked by SSRF guard")
+	ErrDisallowedPort      = errors.New("safefetch port not allowed")
+	ErrTooManyRedirects    = errors.New("safefetch too many redirects")
+	ErrResponseTooLarge    = errors.New("safefetch response body exceeds limit")
+	ErrCrossOriginRedirect = errors.New("safefetch cross-origin redirect blocked")
 )
 
 type Resolver interface {
@@ -75,6 +76,18 @@ type Client struct {
 }
 
 type remoteIPContextKey struct{}
+type redirectPolicyContextKey struct{}
+
+// RedirectPolicy constrains redirect hops for a single safefetch request.
+type RedirectPolicy struct {
+	SameOriginOnly bool
+	AllowedPath    string // If non-empty, every redirect hop must keep this exact EscapedPath without query/fragment.
+}
+
+// WithRedirectPolicy returns a derived context that enforces policy on every redirect hop.
+func WithRedirectPolicy(ctx context.Context, policy RedirectPolicy) context.Context {
+	return context.WithValue(ctx, redirectPolicyContextKey{}, policy)
+}
 
 type remoteIPHolder struct {
 	ip string
@@ -312,6 +325,14 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	}
 	if len(via) > 0 {
 		origin := via[0].URL
+		if policy, ok := req.Context().Value(redirectPolicyContextKey{}).(RedirectPolicy); ok {
+			if policy.SameOriginOnly && !sameOrigin(origin, req.URL) {
+				return fmt.Errorf("%w: %s://%s", ErrCrossOriginRedirect, req.URL.Scheme, req.URL.Host)
+			}
+			if policy.AllowedPath != "" && (req.URL.EscapedPath() != policy.AllowedPath || req.URL.RawQuery != "" || req.URL.Fragment != "") {
+				return fmt.Errorf("%w: redirect path %q does not match required %q", ErrBlockedTarget, req.URL.EscapedPath(), policy.AllowedPath)
+			}
+		}
 		leftOrigin := !sameOrigin(origin, req.URL)
 		for _, hop := range via[1:] {
 			if !sameOrigin(origin, hop.URL) {
@@ -448,6 +469,11 @@ func normalizeHost(host string) string {
 		return addr.Unmap().String()
 	}
 	return h
+}
+
+// SameOrigin reports whether a and b share the same HTTP scheme, host (without dial normalization), and effective port.
+func SameOrigin(a, b *url.URL) bool {
+	return sameOrigin(a, b)
 }
 
 func sameOrigin(a, b *url.URL) bool {

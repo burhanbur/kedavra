@@ -8,11 +8,14 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
 	ErrAssetNotFound        = errors.New("asset not found")
 	ErrVerificationNotFound = errors.New("verification record not found")
+	ErrVerificationStale    = errors.New("verification record is no longer eligible for update")
+	ErrTargetChanged        = errors.New("asset target changed during verification")
 )
 
 type Repository struct {
@@ -30,12 +33,23 @@ func (r *Repository) WithinTx(ctx context.Context, fn func(txStore store, tx *go
 }
 
 func (r *Repository) GetAssetByID(ctx context.Context, assetID uuid.UUID) (AssetSnapshot, error) {
+	return r.getAsset(ctx, assetID, false)
+}
+
+func (r *Repository) GetAssetForUpdate(ctx context.Context, assetID uuid.UUID) (AssetSnapshot, error) {
+	return r.getAsset(ctx, assetID, true)
+}
+
+func (r *Repository) getAsset(ctx context.Context, assetID uuid.UUID, forUpdate bool) (AssetSnapshot, error) {
 	var row AssetSnapshot
-	err := r.db.WithContext(ctx).
+	query := r.db.WithContext(ctx).
 		Table("assets").
 		Select("id, base_url, hostname, environment, verification_status, verified_at").
-		Where("id = ? AND deleted_at IS NULL", assetID).
-		Take(&row).Error
+		Where("id = ? AND deleted_at IS NULL", assetID)
+	if forUpdate {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return AssetSnapshot{}, ErrAssetNotFound
 	}
@@ -45,20 +59,36 @@ func (r *Repository) GetAssetByID(ctx context.Context, assetID uuid.UUID) (Asset
 	return row, nil
 }
 
-func (r *Repository) UpdateAssetStatus(ctx context.Context, assetID uuid.UUID, status string, verifiedAt *time.Time, updatedAt time.Time) error {
-	result := r.db.WithContext(ctx).
+func (r *Repository) UpdateAssetStatusIfTargetMatches(
+	ctx context.Context,
+	assetID uuid.UUID,
+	expectedBaseURL, expectedHostname, expectedEnv string,
+	status string,
+	verifiedAt *time.Time,
+	updatedAt time.Time,
+) error {
+	query := r.db.WithContext(ctx).
 		Table("assets").
-		Where("id = ? AND deleted_at IS NULL", assetID).
-		Updates(map[string]any{
-			"verification_status": status,
-			"verified_at":         verifiedAt,
-			"updated_at":          updatedAt,
-		})
+		Where("id = ? AND deleted_at IS NULL", assetID)
+	if expectedBaseURL != "" || expectedHostname != "" || expectedEnv != "" {
+		query = query.Where("base_url = ? AND hostname = ? AND environment = ?", expectedBaseURL, expectedHostname, expectedEnv)
+	}
+	if status != StatusVerified {
+		query = query.Where("verification_status <> ?", StatusVerified)
+	}
+	result := query.Updates(map[string]any{
+		"verification_status": status,
+		"verified_at":         verifiedAt,
+		"updated_at":          updatedAt,
+	})
 	if result.Error != nil {
 		return fmt.Errorf("update asset verification status: %w", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		return ErrAssetNotFound
+		if status == StatusVerified {
+			return ErrTargetChanged
+		}
+		return nil
 	}
 	return nil
 }
@@ -76,10 +106,21 @@ func (r *Repository) ListByAssetID(ctx context.Context, assetID uuid.UUID) ([]As
 }
 
 func (r *Repository) GetByID(ctx context.Context, assetID, verificationID uuid.UUID) (AssetVerification, error) {
+	return r.getByID(ctx, assetID, verificationID, false)
+}
+
+func (r *Repository) GetByIDForUpdate(ctx context.Context, assetID, verificationID uuid.UUID) (AssetVerification, error) {
+	return r.getByID(ctx, assetID, verificationID, true)
+}
+
+func (r *Repository) getByID(ctx context.Context, assetID, verificationID uuid.UUID, forUpdate bool) (AssetVerification, error) {
 	var row AssetVerification
-	err := r.db.WithContext(ctx).
-		Where("id = ? AND asset_id = ?", verificationID, assetID).
-		First(&row).Error
+	query := r.db.WithContext(ctx).
+		Where("id = ? AND asset_id = ?", verificationID, assetID)
+	if forUpdate {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := query.First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return AssetVerification{}, ErrVerificationNotFound
 	}
@@ -109,10 +150,10 @@ func (r *Repository) Create(ctx context.Context, item AssetVerification) (AssetV
 	return item, nil
 }
 
-func (r *Repository) Update(ctx context.Context, item AssetVerification) (AssetVerification, error) {
+func (r *Repository) UpdateIfActive(ctx context.Context, item AssetVerification) (AssetVerification, error) {
 	result := r.db.WithContext(ctx).
 		Model(&AssetVerification{}).
-		Where("id = ? AND asset_id = ?", item.ID, item.AssetID).
+		Where("id = ? AND asset_id = ? AND status IN ?", item.ID, item.AssetID, []string{StatusPending, StatusFailed}).
 		Updates(map[string]any{
 			"status":      item.Status,
 			"last_error":  item.LastError,
@@ -122,7 +163,7 @@ func (r *Repository) Update(ctx context.Context, item AssetVerification) (AssetV
 		return AssetVerification{}, fmt.Errorf("update asset verification: %w", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		return AssetVerification{}, ErrVerificationNotFound
+		return AssetVerification{}, ErrVerificationStale
 	}
 	return r.GetByID(ctx, item.AssetID, item.ID)
 }

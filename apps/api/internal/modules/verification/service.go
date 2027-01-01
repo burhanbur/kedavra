@@ -22,12 +22,14 @@ const (
 type store interface {
 	WithinTx(ctx context.Context, fn func(txStore store, tx *gorm.DB) error) error
 	GetAssetByID(ctx context.Context, assetID uuid.UUID) (AssetSnapshot, error)
-	UpdateAssetStatus(ctx context.Context, assetID uuid.UUID, status string, verifiedAt *time.Time, updatedAt time.Time) error
+	GetAssetForUpdate(ctx context.Context, assetID uuid.UUID) (AssetSnapshot, error)
+	UpdateAssetStatusIfTargetMatches(ctx context.Context, assetID uuid.UUID, expectedBaseURL, expectedHostname, expectedEnv, status string, verifiedAt *time.Time, updatedAt time.Time) error
 	ListByAssetID(ctx context.Context, assetID uuid.UUID) ([]AssetVerification, error)
 	GetByID(ctx context.Context, assetID, verificationID uuid.UUID) (AssetVerification, error)
+	GetByIDForUpdate(ctx context.Context, assetID, verificationID uuid.UUID) (AssetVerification, error)
 	ExpirePendingForAsset(ctx context.Context, assetID uuid.UUID) error
 	Create(ctx context.Context, item AssetVerification) (AssetVerification, error)
-	Update(ctx context.Context, item AssetVerification) (AssetVerification, error)
+	UpdateIfActive(ctx context.Context, item AssetVerification) (AssetVerification, error)
 }
 
 type auditRecorder interface {
@@ -99,7 +101,8 @@ func (s *Service) CreateChallenge(ctx context.Context, rawAssetID string, req Cr
 	var instructions Instructions
 
 	if err := s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
-		asset, txErr := txStore.GetAssetByID(ctx, assetID)
+		// Consistent lock order: assets row before asset_verifications rows.
+		asset, txErr := txStore.GetAssetForUpdate(ctx, assetID)
 		if txErr != nil {
 			return txErr
 		}
@@ -133,7 +136,9 @@ func (s *Service) CreateChallenge(ctx context.Context, rawAssetID string, req Cr
 		newAssetStatus := prevAssetStatus
 		if prevAssetStatus != StatusVerified {
 			newAssetStatus = StatusPending
-			if txErr = txStore.UpdateAssetStatus(ctx, assetID, StatusPending, nil, now); txErr != nil {
+			if txErr = txStore.UpdateAssetStatusIfTargetMatches(
+				ctx, assetID, asset.BaseURL, asset.Hostname, asset.Environment, StatusPending, nil, now,
+			); txErr != nil {
 				return txErr
 			}
 		}
@@ -182,7 +187,7 @@ func (s *Service) Check(ctx context.Context, rawAssetID, rawVerificationID strin
 	now := s.now()
 	if !now.Before(record.ExpiresAt) {
 		msg := "Token verifikasi sudah kedaluwarsa. Silakan buat kode verifikasi baru."
-		updated, txErr := s.persistOutcome(ctx, assetID, verificationID, asset, StatusExpired, &msg, nil, now, actorID, ipAddress, "asset.verification_failed")
+		updated, txErr := s.persistOutcome(ctx, assetID, verificationID, asset, StatusExpired, &msg, nil, actorID, ipAddress, "asset.verification_failed")
 		if txErr != nil {
 			return Response{}, txErr
 		}
@@ -194,9 +199,9 @@ func (s *Service) Check(ctx context.Context, rawAssetID, rawVerificationID strin
 	defer cancel()
 	ok, failMsg := s.verifier.Check(checkCtx, asset, record.Method, record.TokenHash)
 
-	now = s.now()
 	if ok {
-		updated, txErr := s.persistOutcome(ctx, assetID, verificationID, asset, StatusVerified, nil, &now, now, actorID, ipAddress, "asset.verified")
+		verifiedAt := s.now()
+		updated, txErr := s.persistOutcome(ctx, assetID, verificationID, asset, StatusVerified, nil, &verifiedAt, actorID, ipAddress, "asset.verified")
 		if txErr != nil {
 			return Response{}, txErr
 		}
@@ -206,7 +211,7 @@ func (s *Service) Check(ctx context.Context, rawAssetID, rawVerificationID strin
 	if failMsg == "" {
 		failMsg = "Verifikasi kepemilikan gagal. Pastikan kode sudah terpasang dengan benar lalu coba lagi."
 	}
-	updated, txErr := s.persistOutcome(ctx, assetID, verificationID, asset, StatusFailed, &failMsg, nil, now, actorID, ipAddress, "asset.verification_failed")
+	updated, txErr := s.persistOutcome(ctx, assetID, verificationID, asset, StatusFailed, &failMsg, nil, actorID, ipAddress, "asset.verification_failed")
 	if txErr != nil {
 		return Response{}, txErr
 	}
@@ -220,43 +225,58 @@ func (s *Service) persistOutcome(
 	desiredStatus string,
 	lastError *string,
 	verifiedAt *time.Time,
-	now time.Time,
 	actorID uuid.UUID,
 	ipAddress string,
 	auditAction string,
 ) (AssetVerification, error) {
 	var updated AssetVerification
 	if err := s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
-		currentAsset, txErr := txStore.GetAssetByID(ctx, assetID)
+		// Consistent lock order: lock assets row before asset_verifications row.
+		currentAsset, txErr := txStore.GetAssetForUpdate(ctx, assetID)
 		if txErr != nil {
 			return txErr
 		}
-		currentRecord, txErr := txStore.GetByID(ctx, assetID, verificationID)
+		currentRecord, txErr := txStore.GetByIDForUpdate(ctx, assetID, verificationID)
 		if txErr != nil {
 			return txErr
 		}
 
+		// Do not overwrite terminal states mutated concurrently (e.g., superseded/expired or already verified).
+		if currentRecord.Status == StatusVerified || currentRecord.Status == StatusExpired {
+			updated = currentRecord
+			return nil
+		}
+
+		commitNow := s.now()
 		finalStatus := desiredStatus
 		finalError := lastError
 		finalVerifiedAt := verifiedAt
 		action := auditAction
+		targetChanged := currentAsset.BaseURL != snapshot.BaseURL ||
+			currentAsset.Hostname != snapshot.Hostname ||
+			currentAsset.Environment != snapshot.Environment
 
-		// TOCTOU guard: do not mark a changed target URL/hostname/environment as verified.
-		if finalStatus == StatusVerified &&
-			(currentAsset.BaseURL != snapshot.BaseURL ||
-				currentAsset.Hostname != snapshot.Hostname ||
-				currentAsset.Environment != snapshot.Environment) {
+		// Re-validate expiry and target inside the locked commit transaction.
+		if !commitNow.Before(currentRecord.ExpiresAt) {
+			msg := "Token verifikasi sudah kedaluwarsa. Silakan buat kode verifikasi baru."
+			finalStatus = StatusExpired
+			finalError = &msg
+			finalVerifiedAt = nil
+			action = "asset.verification_failed"
+		} else if targetChanged {
 			msg := "Target website berubah saat verifikasi berjalan. Silakan buat kode baru dan ulangi."
 			finalStatus = StatusFailed
 			finalError = &msg
 			finalVerifiedAt = nil
 			action = "asset.verification_failed"
+		} else if finalStatus == StatusVerified && finalVerifiedAt == nil {
+			finalVerifiedAt = &commitNow
 		}
 
 		currentRecord.Status = finalStatus
 		currentRecord.LastError = finalError
 		currentRecord.VerifiedAt = finalVerifiedAt
-		updated, txErr = txStore.Update(ctx, currentRecord)
+		updated, txErr = txStore.UpdateIfActive(ctx, currentRecord)
 		if txErr != nil {
 			return txErr
 		}
@@ -265,12 +285,16 @@ func (s *Service) persistOutcome(
 		newAssetStatus := prevAssetStatus
 		if finalStatus == StatusVerified {
 			newAssetStatus = StatusVerified
-			if txErr = txStore.UpdateAssetStatus(ctx, assetID, StatusVerified, finalVerifiedAt, now); txErr != nil {
+			if txErr = txStore.UpdateAssetStatusIfTargetMatches(
+				ctx, assetID, snapshot.BaseURL, snapshot.Hostname, snapshot.Environment, StatusVerified, finalVerifiedAt, commitNow,
+			); txErr != nil {
 				return txErr
 			}
-		} else if prevAssetStatus != StatusVerified {
+		} else if !targetChanged && prevAssetStatus != StatusVerified {
 			newAssetStatus = StatusFailed
-			if txErr = txStore.UpdateAssetStatus(ctx, assetID, StatusFailed, nil, now); txErr != nil {
+			if txErr = txStore.UpdateAssetStatusIfTargetMatches(
+				ctx, assetID, snapshot.BaseURL, snapshot.Hostname, snapshot.Environment, StatusFailed, nil, commitNow,
+			); txErr != nil {
 				return txErr
 			}
 		}
@@ -320,6 +344,8 @@ func mapStoreError(err error) error {
 		return apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Asset tidak ditemukan.", nil)
 	case errors.Is(err, ErrVerificationNotFound):
 		return apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Challenge verifikasi tidak ditemukan.", nil)
+	case errors.Is(err, ErrVerificationStale), errors.Is(err, ErrTargetChanged):
+		return apperror.New(http.StatusConflict, apperror.CodeConflict, "Status atau target verifikasi telah berubah. Silakan muat ulang dan coba lagi.", nil)
 	default:
 		return err
 	}
