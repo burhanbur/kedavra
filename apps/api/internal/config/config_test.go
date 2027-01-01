@@ -19,6 +19,7 @@ func validConfig() Config {
 		CORS:      CORSConfig{AllowedOrigins: []string{"http://localhost:5173"}, AllowCredentials: true},
 		RateLimit: RateLimitConfig{Requests: 120, Window: time.Minute},
 		Queue:     QueueConfig{Concurrency: 5},
+		Scanner:   ScannerConfig{Timeout: 10 * time.Second, MaxBodyBytes: 2 * 1024 * 1024, MaxRedirects: 5},
 	}
 }
 
@@ -35,6 +36,27 @@ func TestConfigValidate(t *testing.T) {
 		{name: "zero queue concurrency", mutate: func(c *Config) { c.Queue.Concurrency = 0 }, wantErr: true},
 		{name: "zero rate limit", mutate: func(c *Config) { c.RateLimit.Requests = 0 }, wantErr: true},
 		{name: "zero rate window", mutate: func(c *Config) { c.RateLimit.Window = 0 }, wantErr: true},
+		{name: "lab allowed in dev with host", mutate: func(c *Config) {
+			c.App.Environment = "development"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: false},
+		{name: "lab forbidden in prod", mutate: func(c *Config) {
+			c.App.Environment = "production"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"127.0.0.1:8090"}
+		}, wantErr: true},
+		{name: "lab requires allowlist", mutate: func(c *Config) {
+			c.App.Environment = "development"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = nil
+		}, wantErr: true},
+		{name: "lab rejects wildcard", mutate: func(c *Config) {
+			c.App.Environment = "development"
+			c.Scanner.AllowLabTargets = true
+			c.Scanner.LabAllowedHosts = []string{"*.local"}
+		}, wantErr: true},
+		{name: "invalid allow lab flag", mutate: func(c *Config) { c.Scanner.allowLabInvalid = true }, wantErr: true},
 	}
 
 	for _, test := range tests {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	"github.com/joho/godotenv"
 )
 
@@ -23,6 +24,7 @@ type Config struct {
 	RateLimit RateLimitConfig
 	Queue     QueueConfig
 	Log       LogConfig
+	Scanner   ScannerConfig
 }
 
 type AppConfig struct {
@@ -106,6 +108,15 @@ type LogConfig struct {
 	Level string
 }
 
+type ScannerConfig struct {
+	AllowLabTargets bool
+	allowLabInvalid bool
+	LabAllowedHosts []string
+	Timeout         time.Duration
+	MaxBodyBytes    int64
+	MaxRedirects    int
+}
+
 // Load reads environment variables and validates the resulting configuration.
 func Load() (Config, error) {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -164,6 +175,17 @@ func Load() (Config, error) {
 		},
 		Queue: QueueConfig{Concurrency: envInt("QUEUE_CONCURRENCY", 5)},
 		Log:   LogConfig{Level: envString("LOG_LEVEL", "info")},
+		Scanner: func() ScannerConfig {
+			allowLab, allowInvalid := envBoolStrict("ALLOW_LAB_TARGETS")
+			return ScannerConfig{
+				AllowLabTargets: allowLab,
+				allowLabInvalid: allowInvalid,
+				LabAllowedHosts: envList("LAB_ALLOWED_HOSTS", nil),
+				Timeout:         envDuration("SCANNER_TIMEOUT", safefetch.DefaultTimeout),
+				MaxBodyBytes:    envInt64("SCANNER_MAX_BODY_BYTES", safefetch.DefaultMaxBodyBytes),
+				MaxRedirects:    envInt("SCANNER_MAX_REDIRECTS", safefetch.DefaultMaxRedirects),
+			}
+		}(),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -225,6 +247,29 @@ func (c Config) validateSecurity() []string {
 	}
 	if c.CORS.AllowCredentials && contains(c.CORS.AllowedOrigins, "*") {
 		problems = append(problems, "CORS origin wildcard tidak boleh digunakan bersama credentials")
+	}
+	if c.Scanner.allowLabInvalid {
+		problems = append(problems, "ALLOW_LAB_TARGETS harus berupa boolean valid (true/false)")
+	}
+	if c.Scanner.Timeout <= 0 {
+		problems = append(problems, "SCANNER_TIMEOUT harus lebih besar dari 0")
+	}
+	if c.Scanner.MaxBodyBytes < 1 || c.Scanner.MaxBodyBytes > 20*1024*1024 {
+		problems = append(problems, "SCANNER_MAX_BODY_BYTES harus berada pada rentang 1-20971520")
+	}
+	if c.Scanner.MaxRedirects < 0 || c.Scanner.MaxRedirects > 10 {
+		problems = append(problems, "SCANNER_MAX_REDIRECTS harus berada pada rentang 0-10")
+	}
+	if c.Scanner.AllowLabTargets {
+		if strings.EqualFold(strings.TrimSpace(c.App.Environment), "production") {
+			problems = append(problems, "ALLOW_LAB_TARGETS tidak boleh aktif di production")
+		}
+		hosts, hostPorts, err := safefetch.ValidateLabHosts(c.Scanner.LabAllowedHosts)
+		if err != nil {
+			problems = append(problems, err.Error())
+		} else if len(hosts) == 0 && len(hostPorts) == 0 {
+			problems = append(problems, "LAB_ALLOWED_HOSTS wajib diisi jika ALLOW_LAB_TARGETS=true")
+		}
 	}
 	return problems
 }
@@ -295,4 +340,28 @@ func envList(key string, fallback []string) []string {
 		}
 	}
 	return result
+}
+
+func envBoolStrict(key string) (val bool, invalid bool) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return false, false
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, true
+	}
+	return parsed, false
+}
+
+func envInt64(key string, fallback int64) int64 {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
