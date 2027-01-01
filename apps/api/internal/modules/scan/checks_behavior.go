@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"mime"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -586,6 +588,9 @@ func (CloakingCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 	if input.Client == nil {
 		return CheckResult{Status: CheckStatusError, Summary: "HTTP client aman (safefetch) belum tersedia.", Details: marshalJSON(map[string]any{})}
 	}
+	if input.KeywordRulesError {
+		return CheckResult{Status: CheckStatusError, Summary: "Gagal memuat aturan keyword anti-judol untuk uji cloaking.", Details: marshalJSON(map[string]any{})}
+	}
 	if _, ok := input.Client.(requestDoer); !ok {
 		return CheckResult{Status: CheckStatusSkipped, Summary: "HTTP client belum mendukung header User-Agent kustom.", Details: marshalJSON(map[string]any{})}
 	}
@@ -605,6 +610,17 @@ func (CloakingCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 			summary = "Redirect lintas origin ditolak saat uji cloaking Googlebot."
 		}
 		return CheckResult{Status: CheckStatusError, Summary: summary, Details: marshalJSON(map[string]any{})}
+	}
+
+	if !isComparableHTMLResponse(normalResp) || !isComparableHTMLResponse(botResp) {
+		return CheckResult{
+			Status:  CheckStatusError,
+			Summary: "Respons browser standar atau Googlebot tidak layak dibandingkan untuk uji cloaking.",
+			Details: marshalJSON(map[string]any{
+				"normal_status": normalResp.StatusCode,
+				"bot_status":    botResp.StatusCode,
+			}),
+		}
 	}
 
 	normalSnap, err := ExtractPageSnapshot(target, normalResp.Body)
@@ -683,8 +699,10 @@ func (CloakingCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 				"normal_text_hash":     normalSnap.ContentHash,
 				"bot_text_hash":        botSnap.ContentHash,
 				"title_changed":        titleChanged,
-				"normal_title_plain":   sanitizePlainText(normalSnap.Title, 80),
-				"bot_title_plain":      sanitizePlainText(botSnap.Title, 80),
+				"normal_title_hash":    hashNormalizedText(normalSnap.Title),
+				"bot_title_hash":       hashNormalizedText(botSnap.Title),
+				"normal_title_len":     len([]rune(collapseSpaces(normalSnap.Title))),
+				"bot_title_len":        len([]rune(collapseSpaces(botSnap.Title))),
 				"similarity":           simRounded,
 				"normal_keyword_score": normalScore.Score,
 				"bot_keyword_score":    botScore.Score,
@@ -792,8 +810,10 @@ func (BaselineDiffCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 				"baseline_hash":           base.ContentHash,
 				"current_hash":            current.ContentHash,
 				"title_changed":           titleChanged,
-				"baseline_title_plain":    sanitizePlainText(baseTitle, 80),
-				"current_title_plain":     sanitizePlainText(current.Title, 80),
+				"baseline_title_hash":     hashNormalizedText(baseTitle),
+				"current_title_hash":      hashNormalizedText(current.Title),
+				"baseline_title_len":      len([]rune(collapseSpaces(baseTitle))),
+				"current_title_len":       len([]rune(collapseSpaces(current.Title))),
 				"added_domains":           addedDomains,
 				"added_script_origins":    addedScripts,
 				"baseline_outbound_links": base.OutboundLinkCount,
@@ -830,4 +850,21 @@ func unmarshalNormalizedOrigins(raw json.RawMessage) []string {
 		}
 	}
 	return sortedLimitedKeys(set, 50)
+}
+
+func isComparableHTMLResponse(resp *safefetch.Response) bool {
+	if resp == nil || resp.StatusCode != http.StatusOK || len(bytes.TrimSpace(resp.Body)) == 0 {
+		return false
+	}
+	ct := strings.TrimSpace(resp.Headers.Get("Content-Type"))
+	if ct == "" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	} else {
+		mediaType = strings.ToLower(mediaType)
+	}
+	return mediaType == "text/html" || mediaType == "application/xhtml+xml"
 }

@@ -275,6 +275,12 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*Response, error) {
 
 	holder := &remoteIPHolder{}
 	reqCtx := context.WithValue(ctx, remoteIPContextKey{}, holder)
+	policy, _ := ctx.Value(redirectPolicyContextKey{}).(RedirectPolicy)
+	var cancel context.CancelFunc
+	if policy.NoFollow && c.httpClient.Timeout > 0 {
+		reqCtx, cancel = context.WithTimeout(reqCtx, c.httpClient.Timeout)
+		defer cancel()
+	}
 	clone := req.Clone(reqCtx)
 	clone.URL = parsed
 	if clone.Header == nil {
@@ -284,7 +290,14 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*Response, error) {
 		clone.Header.Set("User-Agent", c.userAgent)
 	}
 
-	resp, err := c.httpClient.Do(clone)
+	var resp *http.Response
+	if policy.NoFollow {
+		// Bypass http.Client redirect handling so even malformed 3xx Location headers
+		// are returned without issuing any follow-up request, while keeping our SSRF transport.
+		resp, err = c.httpClient.Transport.RoundTrip(clone)
+	} else {
+		resp, err = c.httpClient.Do(clone)
+	}
 	if err != nil {
 		return nil, err
 	}

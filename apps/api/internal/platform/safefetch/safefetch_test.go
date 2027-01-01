@@ -540,3 +540,48 @@ func TestRedirectPolicyNoFollowDoesNotDialTarget(t *testing.T) {
 		t.Fatal("NoFollow must not request the redirect target")
 	}
 }
+
+func TestRedirectPolicyNoFollowMalformedLocationAndSSRFGuard(t *testing.T) {
+	var followUpHit atomic.Bool
+	badLoc := "http://bad%ZZSYNTHETIC_BAD_LOC"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			w.Header().Set("Location", badLoc)
+			w.WriteHeader(http.StatusFound)
+			return
+		}
+		followUpHit.Store(true)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse srv url: %v", err)
+	}
+	c, err := NewClient(Config{
+		Timeout:         2 * time.Second,
+		MaxBodyBytes:    64 * 1024,
+		MaxRedirects:    3,
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{u.Host},
+		Environment:     "test",
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx := WithRedirectPolicy(context.Background(), RedirectPolicy{SameOriginOnly: true, NoFollow: true})
+	resp, err := c.Get(ctx, srv.URL+"/start")
+	if err != nil {
+		t.Fatalf("expected 302 with malformed Location returned via NoFollow, got err=%v", err)
+	}
+	if resp.StatusCode != http.StatusFound || resp.Headers.Get("Location") != badLoc {
+		t.Fatalf("unexpected response: status=%d location=%q", resp.StatusCode, resp.Headers.Get("Location"))
+	}
+	if followUpHit.Load() {
+		t.Fatal("NoFollow must not issue any follow-up request")
+	}
+	if _, err := c.Get(ctx, "http://169.254.169.254/latest/meta-data/"); !errors.Is(err, ErrBlockedTarget) {
+		t.Fatalf("expected SSRF block even with NoFollow, got err=%v", err)
+	}
+}

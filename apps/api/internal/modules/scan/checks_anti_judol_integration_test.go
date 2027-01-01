@@ -317,3 +317,188 @@ func TestAntiJudolIntegrationFalsePositiveAndCloakingNoAutoResolve(t *testing.T)
 		t.Fatalf("expected prior CLOAKING_DETECTED to stay open on errored check, got %q", fStatus)
 	}
 }
+
+func TestAntiJudolIntegrationBlockersRound1(t *testing.T) {
+	db := openIntegrationPostgres(t)
+	ctx := context.Background()
+	repo := NewRepository(db)
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	if _, err := repo.SeedDefaultKeywordRules(ctx); err != nil {
+		t.Fatalf("SeedDefaultKeywordRules: %v", err)
+	}
+
+	var followUpHit atomic.Bool
+	var botMode atomic.Int32 // 0=cloaked html, 1=429, 2=json, 3=empty 200
+	badLoc := "http://bad%ZZSYNTHETIC_BAD_LOC"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/spam-plain":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><title>SYNTHETIC_JUDOL_TITLE_PLAIN</title></head><body><p>SYNTHETIC_JUDOL_BODY_PLAIN slot gacor maxwin sbobet</p></body></html>`))
+		case "/cloak-plain":
+			if strings.Contains(strings.ToLower(r.Header.Get("User-Agent")), "googlebot") {
+				switch botMode.Load() {
+				case 1:
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write([]byte(`<html><body>rate limited</body></html>`))
+					return
+				case 2:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"error":"blocked"}`))
+					return
+				case 3:
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = w.Write([]byte("   "))
+					return
+				default:
+					w.Header().Set("Content-Type", "text/html")
+					_, _ = w.Write([]byte(`<html><head><title>SYNTHETIC_BOT_TITLE_PLAIN</title></head><body><p>slot gacor <a href="https://cloak.example.invalid/">x</a></p></body></html>`))
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><title>SYNTHETIC_NORM_TITLE_PLAIN</title></head><body><p>Halaman resmi bersih.</p></body></html>`))
+		case "/drift-plain":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><head><title>SYNTHETIC_CUR_TITLE_PLAIN</title></head><body><p>SYNTHETIC_CUR_BODY_PLAIN</p></body></html>`))
+		case "/malformed-redir":
+			w.Header().Set("Location", badLoc)
+			w.WriteHeader(http.StatusFound)
+		default:
+			followUpHit.Store(true)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	parsed, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse srv url: %v", err)
+	}
+	client, err := safefetch.NewClient(safefetch.Config{
+		Timeout:         2 * time.Second,
+		MaxBodyBytes:    2 * 1024 * 1024,
+		MaxRedirects:    2,
+		AllowLabTargets: true,
+		LabAllowedHosts: []string{parsed.Host},
+		Environment:     "test",
+	})
+	if err != nil {
+		t.Fatalf("safefetch client: %v", err)
+	}
+	policy := ScanPolicy{Environment: "test", AllowLabTargets: true, LabAllowedHosts: []string{parsed.Host}}
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	ownerID, _ := uuid.NewV7()
+	assetID, _ := uuid.NewV7()
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO users (id, username, email, password_hash, name, is_active) VALUES (?, ?, ?, ?, ?, true)",
+		ownerID, "ajr1_"+suffix, "ajr1_"+suffix+"@example.test", "test-hash", "AntiJudol R1 Test",
+	).Error; err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+	if err := db.WithContext(ctx).Exec(
+		"INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id) VALUES (?, 'R1 Fixture', ?, ?, 'lab', 'other', 'nginx', 'medium', 'unverified', ?)",
+		assetID, srv.URL+"/spam-plain", parsed.Hostname(), ownerID,
+	).Error; err != nil {
+		t.Fatalf("insert asset: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Exec("DELETE FROM audit_logs WHERE resource_id = ?", assetID)
+		_ = db.Exec("DELETE FROM assets WHERE id = ?", assetID)
+		_ = db.Exec("DELETE FROM users WHERE id = ?", ownerID)
+	})
+
+	runPath := func(path string, checks []ScannerCheck) uuid.UUID {
+		t.Helper()
+		if err := db.WithContext(ctx).Exec("UPDATE assets SET base_url = ? WHERE id = ?", srv.URL+path, assetID).Error; err != nil {
+			t.Fatalf("update base_url: %v", err)
+		}
+		svc := NewService(repo, auditSvc, &fakeDispatcher{}, client, checks, policy, logger)
+		run, tErr := svc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe}, ownerID, "127.0.0.1")
+		if tErr != nil {
+			t.Fatalf("Trigger %s: %v", path, tErr)
+		}
+		if eErr := svc.Execute(ctx, run.ID); eErr != nil {
+			t.Fatalf("Execute %s: %v", path, eErr)
+		}
+		return run.ID
+	}
+
+	// Blocker 1: plain-text markers in body and titles never reach PostgreSQL
+	runPath("/spam-plain", []ScannerCheck{JudolContentCheck{}})
+	runPath("/cloak-plain", []ScannerCheck{CloakingCheck{}})
+
+	bID, _ := uuid.NewV7()
+	now := time.Now().UTC()
+	baseTitle := "SYNTHETIC_BASE_TITLE_PLAIN"
+	if _, err := repo.CreatePageBaseline(ctx, PageBaseline{
+		ID: bID, AssetID: assetID, PagePath: "/drift-plain", ContentHash: strings.Repeat("0", 64),
+		Title: &baseTitle, ExternalDomains: json.RawMessage(`[]`), ScriptSources: json.RawMessage(`[]`),
+		OutboundLinkCount: 0, IsApproved: true, ApprovedBy: &ownerID, ApprovedAt: &now, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("CreatePageBaseline: %v", err)
+	}
+	runPath("/drift-plain", []ScannerCheck{BaselineDiffCheck{}})
+
+	// Blocker 2: malformed Location on 302 persisted as invalid_location=true without raw header or follow-up
+	runPath("/malformed-redir", []ScannerCheck{RedirectCheck{}})
+	if followUpHit.Load() {
+		t.Fatal("malformed 302 redirect triggered an unexpected follow-up request")
+	}
+
+	var rows []struct {
+		RuleCode         string
+		AffectedURL      string
+		EvidenceRedacted string
+	}
+	if err := db.WithContext(ctx).Raw(`
+		SELECT f.rule_code, COALESCE(f.affected_url, '') AS affected_url, fo.evidence_redacted::text AS evidence_redacted
+		FROM findings f JOIN finding_occurrences fo ON fo.finding_id = f.id
+		WHERE f.asset_id = ?`, assetID).Scan(&rows).Error; err != nil {
+		t.Fatalf("query persisted findings: %v", err)
+	}
+	seenRules := map[string]bool{}
+	for _, r := range rows {
+		seenRules[r.RuleCode] = true
+		blob := r.AffectedURL + " " + r.EvidenceRedacted
+		for _, forbidden := range []string{
+			"SYNTHETIC_JUDOL_TITLE_PLAIN", "SYNTHETIC_JUDOL_BODY_PLAIN", "snippet_plain",
+			"SYNTHETIC_NORM_TITLE_PLAIN", "SYNTHETIC_BOT_TITLE_PLAIN", "normal_title_plain", "bot_title_plain",
+			"SYNTHETIC_BASE_TITLE_PLAIN", "SYNTHETIC_CUR_TITLE_PLAIN", "SYNTHETIC_CUR_BODY_PLAIN", "baseline_title_plain", "current_title_plain",
+			"SYNTHETIC_BAD_LOC",
+		} {
+			if strings.Contains(blob, forbidden) {
+				t.Fatalf("persisted %s leaked %q: %s", r.RuleCode, forbidden, blob)
+			}
+		}
+		if r.RuleCode == "CROSS_ORIGIN_HTTP_REDIRECT" && !strings.Contains(r.EvidenceRedacted, `"invalid_location": true`) && !strings.Contains(r.EvidenceRedacted, `"invalid_location":true`) {
+			t.Fatalf("expected invalid_location=true persisted for malformed 302, got %s", r.EvidenceRedacted)
+		}
+	}
+	for _, want := range []string{"JUDOL_CONTENT_DETECTED", "CLOAKING_DETECTED", "BASELINE_CHANGED", "CROSS_ORIGIN_HTTP_REDIRECT"} {
+		if !seenRules[want] {
+			t.Fatalf("expected rule %s persisted, got %+v", want, seenRules)
+		}
+	}
+
+	// Blocker 3: non-comparable bot responses return error and keep prior CLOAKING_DETECTED open
+	for _, mode := range []int32{1, 2, 3} {
+		botMode.Store(mode)
+		runID := runPath("/cloak-plain", []ScannerCheck{CloakingCheck{}})
+		var chkStatus string
+		_ = db.WithContext(ctx).Raw("SELECT status::text FROM scan_checks WHERE scan_run_id = ? AND check_key = 'cloaking_check'", runID).Scan(&chkStatus)
+		if chkStatus != "error" {
+			t.Fatalf("botMode=%d: expected cloaking_check status=error, got %q", mode, chkStatus)
+		}
+		var fStatus string
+		_ = db.WithContext(ctx).Raw("SELECT status::text FROM findings WHERE asset_id = ? AND rule_code = 'CLOAKING_DETECTED'", assetID).Scan(&fStatus)
+		if fStatus != "open" {
+			t.Fatalf("botMode=%d: expected prior CLOAKING_DETECTED to stay open, got %q", mode, fStatus)
+		}
+	}
+}

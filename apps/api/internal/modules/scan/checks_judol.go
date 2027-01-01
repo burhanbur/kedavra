@@ -3,6 +3,8 @@ package scan
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -110,30 +112,9 @@ func scoreKeywords(text string, rules []KeywordRule) keywordScoreResult {
 	return res
 }
 
-func extractSnippetAround(plainText string, bytePos int, maxRunes int) string {
-	collapsed := collapseSpaces(plainText)
-	if collapsed == "" {
-		return ""
-	}
-	if bytePos > 0 {
-		// Map normalized byte offset to a rune window centered around the first match.
-		lower := strings.ToLower(collapsed)
-		if bytePos > len(lower) {
-			bytePos = len(lower)
-		}
-		runes := []rune(collapsed)
-		approx := len([]rune(lower[:bytePos]))
-		start := approx - 30
-		if start < 0 {
-			start = 0
-		}
-		end := start + maxRunes
-		if end > len(runes) {
-			end = len(runes)
-		}
-		return sanitizePlainText(string(runes[start:end]), maxRunes)
-	}
-	return sanitizePlainText(collapsed, maxRunes)
+func hashNormalizedText(raw string) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(collapseSpaces(raw))))
+	return hex.EncodeToString(sum[:])
 }
 
 // JudolContentCheck scores visible/meta HTML text against weighted keyword_rules
@@ -202,7 +183,7 @@ func (JudolContentCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 	if len(storedMatches) > maxMatchedKeywordsStored {
 		storedMatches = storedMatches[:maxMatchedKeywordsStored]
 	}
-	snippet := extractSnippetAround(combined, scored.FirstPos, 120)
+	titleMatched := scoreKeywords(title, input.KeywordRules).Score > 0
 	return CheckResult{
 		Status:     status,
 		Summary:    summary,
@@ -221,12 +202,14 @@ func (JudolContentCheck) Run(ctx context.Context, input CheckInput) CheckResult 
 			AffectedURL:      strPtr(target),
 			Location:         "content",
 			EvidenceRedacted: marshalJSON(map[string]any{
-				"score":            scored.Score,
-				"threshold":        judolScoreThresholdWarning,
-				"matched_count":    len(scored.Matches),
-				"categories":       scored.Categories,
-				"matched_keywords": storedMatches,
-				"snippet_plain":    snippet,
+				"score":              scored.Score,
+				"threshold":          judolScoreThresholdWarning,
+				"matched_count":      len(scored.Matches),
+				"categories":         scored.Categories,
+				"matched_keywords":   storedMatches,
+				"content_text_hash":  hashNormalizedText(combined),
+				"content_text_len":   len([]rune(collapseSpaces(combined))),
+				"has_match_in_title": titleMatched,
 			}),
 		}},
 	}

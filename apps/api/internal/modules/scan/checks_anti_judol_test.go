@@ -99,7 +99,7 @@ func TestJudolContentScoringAndFalsePositiveResistance(t *testing.T) {
 		"https://spam.example.test/": {
 			StatusCode: 200,
 			FinalURL:   "https://spam.example.test/",
-			Body:       []byte(`<html><head><title>Portal</title></head><body><p>Promo <b>slot gacor</b> maxwin sbobet password=SYNTHETIC_PW_SECRET https://evil.example.invalid/x?tok=SYNTHETIC_TOK_SECRET</p></body></html>`),
+			Body:       []byte(`<html><head><title>SYNTHETIC_PLAIN_TITLE</title></head><body><p>SYNTHETIC_PLAIN_BODY <b>slot gacor</b> maxwin sbobet password=SYNTHETIC_PW_SECRET https://evil.example.invalid/x?tok=SYNTHETIC_TOK_SECRET</p></body></html>`),
 		},
 	}}
 	spamIn := newsIn
@@ -110,7 +110,7 @@ func TestJudolContentScoringAndFalsePositiveResistance(t *testing.T) {
 		t.Fatalf("expected critical JUDOL_CONTENT_DETECTED, got status=%s findings=%+v", spamRes.Status, spamRes.Findings)
 	}
 	ev := string(spamRes.Findings[0].EvidenceRedacted)
-	for _, needle := range []string{"SYNTHETIC_PW_SECRET", "SYNTHETIC_TOK_SECRET", "<b>", "</b>", "evil.example.invalid"} {
+	for _, needle := range []string{"SYNTHETIC_PLAIN_TITLE", "SYNTHETIC_PLAIN_BODY", "SYNTHETIC_PW_SECRET", "SYNTHETIC_TOK_SECRET", "<b>", "</b>", "evil.example.invalid", "snippet_plain"} {
 		if strings.Contains(ev, needle) {
 			t.Fatalf("evidence leaked unsanitized value %q: %s", needle, ev)
 		}
@@ -245,9 +245,34 @@ func TestCloakingCheckAndBaselineDiff(t *testing.T) {
 	if (CloakingCheck{}).SupportsProfile(ProfilePassive) {
 		t.Fatal("cloaking_check should skip on passive profile")
 	}
+	if res := (CloakingCheck{}).Run(context.Background(), CheckInput{
+		ScanRun:           ScanRun{TargetURL: "https://c.example.test/", Profile: ProfileSafe},
+		Client:            errBot,
+		KeywordRulesError: true,
+	}); res.Status != CheckStatusError {
+		t.Fatalf("expected CheckStatusError when KeywordRulesError=true in cloaking_check, got %+v", res)
+	}
+	for _, tc := range []struct {
+		name string
+		resp *safefetch.Response
+	}{
+		{"bot_429", &safefetch.Response{StatusCode: 429, FinalURL: "https://c.example.test/", Headers: http.Header{"Content-Type": {"text/html"}}, Body: []byte("<html>rate limited</html>")}},
+		{"bot_json", &safefetch.Response{StatusCode: 200, FinalURL: "https://c.example.test/", Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(`{"ok":true}`)}},
+		{"bot_empty", &safefetch.Response{StatusCode: 200, FinalURL: "https://c.example.test/", Headers: http.Header{"Content-Type": {"text/html"}}, Body: []byte("   ")}},
+	} {
+		nonComp := &uaMapFetcher{byUA: map[string]*safefetch.Response{
+			"https://c.example.test/|normal": {StatusCode: 200, FinalURL: "https://c.example.test/", Headers: http.Header{"Content-Type": {"text/html"}}, Body: []byte("<html><title>Normal</title><body>ok</body></html>")},
+			"https://c.example.test/|bot":    tc.resp,
+		}}
+		if res := (CloakingCheck{}).Run(context.Background(), CheckInput{
+			ScanRun: ScanRun{TargetURL: "https://c.example.test/", Profile: ProfileSafe}, Client: nonComp, KeywordRules: rules,
+		}); res.Status != CheckStatusError {
+			t.Fatalf("%s: expected CheckStatusError for non-comparable response, got %+v", tc.name, res)
+		}
+	}
 
 	// BaselineDiff: normalized whitespace matches, no baseline skips, added script with query secret is redacted
-	snap, err := ExtractPageSnapshot("https://b.example.test/", []byte(`<html><head><title>Home</title><script src="https://cdn.example.invalid/app.js"></script></head><body><p>Halo  Dunia</p></body></html>`))
+	snap, err := ExtractPageSnapshot("https://b.example.test/", []byte(`<html><head><title>SYNTHETIC_BASE_TITLE</title><script src="https://cdn.example.invalid/app.js"></script></head><body><p>Halo  Dunia</p></body></html>`))
 	if err != nil {
 		t.Fatalf("ExtractPageSnapshot: %v", err)
 	}
@@ -269,7 +294,7 @@ func TestCloakingCheckAndBaselineDiff(t *testing.T) {
 		"https://b.example.test/": {
 			StatusCode: 200,
 			FinalURL:   "https://b.example.test/",
-			Body:       []byte("<html><head><title>  Home </title><script src=\"https://cdn.example.invalid/app.js?v=2\"></script></head><body><p>Halo\n\tDunia</p></body></html>"),
+			Body:       []byte("<html><head><title>  SYNTHETIC_BASE_TITLE </title><script src=\"https://cdn.example.invalid/app.js?v=2\"></script></head><body><p>Halo\n\tDunia</p></body></html>"),
 		},
 	}}
 	if res := (BaselineDiffCheck{}).Run(context.Background(), CheckInput{
@@ -293,7 +318,7 @@ func TestCloakingCheckAndBaselineDiff(t *testing.T) {
 		"https://b.example.test/": {
 			StatusCode: 200,
 			FinalURL:   "https://b.example.test/",
-			Body:       []byte(`<html><head><title>Hacked</title><script src="https://u:SYNTHETIC_B_USER@evil.example.invalid/SYNTHETIC_B_PATH.js?tok=SYNTHETIC_B_QUERY"></script></head><body><p>Defaced</p></body></html>`),
+			Body:       []byte(`<html><head><title>SYNTHETIC_CUR_TITLE</title><script src="https://u:SYNTHETIC_B_USER@evil.example.invalid/SYNTHETIC_B_PATH.js?tok=SYNTHETIC_B_QUERY"></script></head><body><p>Defaced</p></body></html>`),
 		},
 	}}
 	changedRes := BaselineDiffCheck{}.Run(context.Background(), CheckInput{
@@ -305,7 +330,7 @@ func TestCloakingCheckAndBaselineDiff(t *testing.T) {
 		t.Fatalf("expected critical BASELINE_CHANGED, got %+v", changedRes)
 	}
 	ev := string(changedRes.Findings[0].EvidenceRedacted)
-	for _, s := range []string{"SYNTHETIC_B_USER", "SYNTHETIC_B_PATH", "SYNTHETIC_B_QUERY"} {
+	for _, s := range []string{"SYNTHETIC_BASE_TITLE", "SYNTHETIC_CUR_TITLE", "baseline_title_plain", "current_title_plain", "SYNTHETIC_B_USER", "SYNTHETIC_B_PATH", "SYNTHETIC_B_QUERY"} {
 		if strings.Contains(ev, s) {
 			t.Fatalf("baseline diff evidence leaked %q: %s", s, ev)
 		}
