@@ -1,6 +1,7 @@
 import { LogOut, ShieldCheck } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
+import { env } from '@/config/env'
 import { useAuth } from '@/features/auth'
 
 interface AppShellProps {
@@ -25,9 +26,9 @@ export function AppShell({ children, onLogout }: AppShellProps) {
                             <ShieldCheck className="size-5" aria-hidden />
                         </span>
                         <div>
-                            <p className="font-semibold text-slate-950">React Starter Kit</p>
+                            <p className="font-semibold text-slate-950">{env.appName}</p>
                             <p className="text-xs text-slate-500">
-                                Production-ready foundation
+                                Security Audit & Anti-Judol Platform
                             </p>
                         </div>
                     </div>

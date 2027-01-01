@@ -13,7 +13,7 @@ import (
 	"github.com/hibiken/asynq"
 )
 
-const Name = "fiber-starter-kit"
+const Name = "kedavra"
 
 type enqueuer interface {
 	EnqueueContext(context.Context, *asynq.Task, ...asynq.Option) (*asynq.TaskInfo, error)

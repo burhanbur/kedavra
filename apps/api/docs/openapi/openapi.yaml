@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Fiber Starter Kit API
+  title: Kedavra API
   version: 0.2.0
   description: REST API dengan uniform response envelope, JWT Bearer, Redis sessions, dan RBAC.
 servers:

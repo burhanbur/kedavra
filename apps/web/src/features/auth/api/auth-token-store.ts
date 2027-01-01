@@ -6,9 +6,9 @@ type TokenPair = {
 type AuthChannelMessage =
     { type: 'tokens-updated'; tokens: TokenPair } | { type: 'signed-out' }
 
-const REFRESH_TOKEN_KEY = 'react-starter-kit.refresh-token'
-const REFRESH_LOCK_NAME = 'react-starter-kit.refresh-lock'
-const CHANNEL_NAME = 'react-starter-kit.auth'
+const REFRESH_TOKEN_KEY = 'kedavra.refresh-token'
+const REFRESH_LOCK_NAME = 'kedavra.refresh-lock'
+const CHANNEL_NAME = 'kedavra.auth'
 
 let accessToken: string | null = null
 const channel =

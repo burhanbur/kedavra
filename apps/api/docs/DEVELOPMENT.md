@@ -1,12 +1,12 @@
 # Panduan Development Fiber Starter Kit
 
-Dokumen ini adalah panduan utama untuk mengembangkan `fiber-starter-kit`. Isinya ditujukan untuk developer yang baru mengenal Go, Fiber, REST API, JWT, dan RBAC.
+Dokumen ini adalah panduan utama untuk mengembangkan `kedavra`. Isinya ditujukan untuk developer yang baru mengenal Go, Fiber, REST API, JWT, dan RBAC.
 
 > Status: fondasi HTTP, authentication, management user/RBAC, bootstrap administrator terkontrol, Redis-backed rate limiting, serta integration-test harness PostgreSQL/Redis yang opt-in telah diimplementasikan. Perluasan integration test lintas endpoint masih merupakan pekerjaan berikutnya. Jika implementasi berubah, dokumen ini juga harus diperbarui.
 
 ## 1. Tujuan Project
 
-`fiber-starter-kit` adalah fondasi backend REST API yang menyediakan:
+`kedavra` adalah fondasi backend REST API yang menyediakan:
 
 - Login menggunakan email dan password.
 - JWT access token melalui header `Authorization: Bearer <token>`.
@@ -86,7 +86,7 @@ Jangan menggunakan variable global untuk database, logger, repository, atau serv
 Target struktur repository:
 
 ```text
-fiber-starter-kit/
+apps/api/
 ├── cmd/
 │   └── api/
 │       └── main.go

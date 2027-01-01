@@ -1,4 +1,4 @@
-# React Starter Kit
+# Kedavra Web
 
 A production-oriented, beginner-maintainable React SPA foundation with strict TypeScript, accessible UI primitives, type-safe routing, server-state management, validated forms, and rotating JWT authentication.
 

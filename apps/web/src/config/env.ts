@@ -1,8 +1,8 @@
 import { z } from 'zod'
 
 const envSchema = z.object({
-    VITE_APP_NAME: z.string().trim().min(1).default('React Starter Kit'),
-    VITE_API_BASE_URL: z.string().url().default('http://localhost:3000/api/v1'),
+    VITE_APP_NAME: z.string().trim().min(1).default('Kedavra'),
+    VITE_API_BASE_URL: z.string().url().default('http://localhost:8080/api/v1'),
     VITE_APP_ENV: z
         .enum(['development', 'test', 'staging', 'production'])
         .default('development'),

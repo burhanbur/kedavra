@@ -4,8 +4,8 @@ Copy `.env.example` to `.env.local` for local development. Client environment va
 
 | Variable            | Allowed/default                                | Purpose                                    |
 | ------------------- | ---------------------------------------------- | ------------------------------------------ |
-| `VITE_APP_NAME`     | `React Starter Kit`                            | Display name                               |
-| `VITE_API_BASE_URL` | `http://localhost:3000/api/v1`                 | Backend API root                           |
+| `VITE_APP_NAME`     | `Kedavra`                            | Display name                               |
+| `VITE_API_BASE_URL` | `http://localhost:8080/api/v1`                 | Backend API root                           |
 | `VITE_APP_ENV`      | `development`, `test`, `staging`, `production` | Runtime label                              |
 | `VITE_ENABLE_MOCKS` | `true`, `false`                                | Enables development mocks when implemented |
 

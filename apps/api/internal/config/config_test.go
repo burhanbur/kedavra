@@ -16,7 +16,7 @@ func validConfig() Config {
 			AccessTTL:  15 * time.Minute,
 			RefreshTTL: 24 * time.Hour,
 		},
-		CORS:      CORSConfig{AllowedOrigins: []string{"http://localhost:3000"}, AllowCredentials: true},
+		CORS:      CORSConfig{AllowedOrigins: []string{"http://localhost:5173"}, AllowCredentials: true},
 		RateLimit: RateLimitConfig{Requests: 120, Window: time.Minute},
 		Queue:     QueueConfig{Concurrency: 5},
 	}

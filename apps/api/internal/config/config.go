@@ -114,7 +114,7 @@ func Load() (Config, error) {
 
 	cfg := Config{
 		App: AppConfig{
-			Name:            envString("APP_NAME", "fiber-starter-kit"),
+			Name:            envString("APP_NAME", "kedavra"),
 			Environment:     envString("APP_ENV", "development"),
 			Host:            envString("APP_HOST", "0.0.0.0"),
 			Port:            envInt("APP_PORT", 8080),
@@ -127,7 +127,7 @@ func Load() (Config, error) {
 		Database: DatabaseConfig{
 			Host:            envString("DB_HOST", "localhost"),
 			Port:            envInt("DB_PORT", 5432),
-			Name:            envString("DB_NAME", "fiber_starter_kit"),
+			Name:            envString("DB_NAME", "kedavra"),
 			User:            envString("DB_USER", "postgres"),
 			Password:        os.Getenv("DB_PASSWORD"),
 			SSLMode:         envString("DB_SSL_MODE", "disable"),
@@ -148,14 +148,14 @@ func Load() (Config, error) {
 			WriteTimeout: envDuration("REDIS_WRITE_TIMEOUT", 3*time.Second),
 		},
 		JWT: JWTConfig{
-			Issuer:     envString("JWT_ISSUER", "fiber-starter-kit"),
-			Audience:   envString("JWT_AUDIENCE", "fiber-starter-kit-api"),
+			Issuer:     envString("JWT_ISSUER", "kedavra"),
+			Audience:   envString("JWT_AUDIENCE", "kedavra-api"),
 			SigningKey: os.Getenv("JWT_SIGNING_KEY"),
 			AccessTTL:  envDuration("JWT_ACCESS_TTL", 15*time.Minute),
 			RefreshTTL: envDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
 		},
 		CORS: CORSConfig{
-			AllowedOrigins:   envList("CORS_ALLOWED_ORIGINS", []string{"http://localhost:3000"}),
+			AllowedOrigins:   envList("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
 			AllowCredentials: envBool("CORS_ALLOW_CREDENTIALS", true),
 		},
 		RateLimit: RateLimitConfig{

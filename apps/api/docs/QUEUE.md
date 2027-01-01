@@ -8,7 +8,7 @@ Redis-backed jobs use Asynq v0.26.0. The API and worker are separate processes; 
 - `make dispatch-example`: explicitly enqueues one `example:ping` job. It only logs a generated reference ID; no email is sent.
 - API startup does not automatically dispatch jobs or start a worker.
 
-Both commands load the same validated `.env` configuration, including JWT settings even though the worker does not use JWTs. They connect to `REDIS_*`. `QUEUE_CONCURRENCY` defaults to 5 and must be positive. The queue name is `fiber-starter-kit`; isolate environments using separate Redis instances or DBs.
+Both commands load the same validated `.env` configuration, including JWT settings even though the worker does not use JWTs. They connect to `REDIS_*`. `QUEUE_CONCURRENCY` defaults to 5 and must be positive. The queue name is `kedavra`; isolate environments using separate Redis instances or DBs.
 
 These commands write queue data to the configured Redis. Verify the target before running them. They have not been executed against development Redis automatically.
 

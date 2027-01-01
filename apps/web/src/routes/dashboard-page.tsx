@@ -46,7 +46,7 @@ export function DashboardPage() {
                     Hello, {user?.name ?? 'there'}.
                 </h1>
                 <p className="mt-3 max-w-2xl text-slate-600">
-                    The starter foundation is running. Add business features without
+                    Kedavra foundation is running. Add security modules without
                     mixing API, state, and presentation concerns.
                 </p>
 

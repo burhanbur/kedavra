@@ -6,7 +6,7 @@ import {
     setTokens,
 } from './auth-token-store'
 
-const REFRESH_TOKEN_KEY = 'react-starter-kit.refresh-token'
+const REFRESH_TOKEN_KEY = 'kedavra.refresh-token'
 
 describe('auth token store', () => {
     beforeEach(() => {
