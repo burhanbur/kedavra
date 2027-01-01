@@ -13,7 +13,8 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("scan record not found")
+	ErrNotFound             = errors.New("scan record not found")
+	ErrScanRunAssetMismatch = errors.New("scan run does not belong to finding asset")
 )
 
 type Repository struct {
@@ -142,6 +143,20 @@ func (r *Repository) UpsertFindingAndOccurrence(ctx context.Context, input Upser
 		if len(evidence) == 0 {
 			evidence = json.RawMessage(`{}`)
 		}
+		var run ScanRun
+		if err := txRepo.db.WithContext(ctx).
+			Select("id, asset_id").
+			Where("id = ?", input.ScanRunID).
+			First(&run).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("load scan run for finding: %w", err)
+		}
+		if run.AssetID != input.AssetID {
+			return ErrScanRunAssetMismatch
+		}
+
 		fp := FindingFingerprint(input.AssetID, input.RuleCode, input.Location)
 
 		newFindingID, err := uuid.NewV7()
@@ -213,13 +228,17 @@ func (r *Repository) UpsertFindingAndOccurrence(ctx context.Context, input Upser
 		}
 
 		if !createdNewFinding {
-			updates := map[string]any{
-				"last_seen_at":   now,
-				"detection_mode": mode,
-				"updated_at":     now,
+			if occRes.RowsAffected == 0 {
+				// Duplicate occurrence retry for the same (finding_id, scan_run_id): strict no-op.
+				return nil
 			}
-			if occRes.RowsAffected == 1 {
-				updates["occurrence_count"] = gorm.Expr("occurrence_count + 1")
+			updates := map[string]any{
+				"occurrence_count": gorm.Expr("occurrence_count + 1"),
+				"updated_at":       time.Now().UTC(),
+			}
+			if now.After(canonical.LastSeenAt) {
+				updates["last_seen_at"] = now
+				updates["detection_mode"] = mode
 			}
 			if err := txRepo.db.WithContext(ctx).
 				Model(&Finding{}).

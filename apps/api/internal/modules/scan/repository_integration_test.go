@@ -27,6 +27,7 @@ func TestRepositoryIntegrationDeduplicationBaselinesChecksAndSeed(t *testing.T) 
 	asset2ID, _ := uuid.NewV7()
 	run1ID, _ := uuid.NewV7()
 	run2ID, _ := uuid.NewV7()
+	runOldID, _ := uuid.NewV7()
 	runAsset2ID, _ := uuid.NewV7()
 
 	if err := db.WithContext(ctx).Exec(
@@ -89,7 +90,8 @@ func TestRepositoryIntegrationDeduplicationBaselinesChecksAndSeed(t *testing.T) 
 	now := time.Now().UTC()
 	for _, r := range []ScanRun{
 		{ID: run1ID, AssetID: asset1ID, Mode: ModeBlackBox, Profile: ProfileSafe, Status: RunStatusRunning, TargetURL: "https://scan1-" + suffix + ".example.test", CreatedBy: &ownerID, CreatedAt: now},
-		{ID: run2ID, AssetID: asset1ID, Mode: ModeBlackBox, Profile: ProfileSafe, Status: RunStatusRunning, TargetURL: "https://scan1-" + suffix + ".example.test", CreatedBy: &ownerID, CreatedAt: now.Add(time.Minute)},
+		{ID: run2ID, AssetID: asset1ID, Mode: ModeGreyBox, Profile: ProfileSafe, Status: RunStatusRunning, TargetURL: "https://scan1-" + suffix + ".example.test", CreatedBy: &ownerID, CreatedAt: now.Add(time.Minute)},
+		{ID: runOldID, AssetID: asset1ID, Mode: ModeWhiteBox, Profile: ProfileSafe, Status: RunStatusRunning, TargetURL: "https://scan1-" + suffix + ".example.test", CreatedBy: &ownerID, CreatedAt: now.Add(-time.Hour)},
 		{ID: runAsset2ID, AssetID: asset2ID, Mode: ModeBlackBox, Profile: ProfileSafe, Status: RunStatusRunning, TargetURL: "https://scan2-" + suffix + ".example.test", CreatedBy: &ownerID, CreatedAt: now},
 	} {
 		if _, err := repo.CreateScanRun(ctx, r); err != nil {
@@ -131,10 +133,32 @@ func TestRepositoryIntegrationDeduplicationBaselinesChecksAndSeed(t *testing.T) 
 		t.Fatalf("expected new finding count=1, got %+v isNew=%v err=%v", f1, isNew, err)
 	}
 
-	// Retry same scan_run_id -> idempotent (count stays 1)
-	f1Retry, isNew, err := repo.UpsertFindingAndOccurrence(ctx, in)
+	// Mismatched scan_run (belongs to asset2) with asset1 finding MUST fail without writing anything
+	mismatchIn := in
+	mismatchIn.RuleCode = "HEADER_MISMATCH_TEST"
+	mismatchIn.ScanRunID = runAsset2ID
+	if _, _, err := repo.UpsertFindingAndOccurrence(ctx, mismatchIn); !errors.Is(err, ErrScanRunAssetMismatch) {
+		t.Fatalf("expected ErrScanRunAssetMismatch, got %v", err)
+	}
+	var mismatchCount int64
+	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM findings WHERE rule_code = 'HEADER_MISMATCH_TEST'").Scan(&mismatchCount).Error; err != nil || mismatchCount != 0 {
+		t.Fatalf("expected 0 findings after mismatch, got %d err=%v", mismatchCount, err)
+	}
+	var mismatchOccCount int64
+	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM finding_occurrences WHERE scan_run_id = ?", runAsset2ID).Scan(&mismatchOccCount).Error; err != nil || mismatchOccCount != 0 {
+		t.Fatalf("expected 0 occurrences for runAsset2ID after mismatch, got %d err=%v", mismatchOccCount, err)
+	}
+
+	// Retry same scan_run_id with different DetectionMode & newer timestamp -> strict no-op on finding metadata
+	retryIn := in
+	retryIn.DetectionMode = ModeWhiteBox
+	retryIn.DetectedAt = now.Add(30 * time.Minute)
+	f1Retry, isNew, err := repo.UpsertFindingAndOccurrence(ctx, retryIn)
 	if err != nil || isNew || f1Retry.ID != f1.ID || f1Retry.OccurrenceCount != 1 {
 		t.Fatalf("expected idempotent retry count=1, got %+v isNew=%v err=%v", f1Retry, isNew, err)
+	}
+	if f1Retry.DetectionMode != ModeBlackBox || !f1Retry.LastSeenAt.Equal(f1.LastSeenAt) || !f1Retry.UpdatedAt.Equal(f1.UpdatedAt) {
+		t.Fatalf("duplicate retry mutated finding metadata: before=%+v after=%+v", f1, f1Retry)
 	}
 
 	// Preserve triaged status across subsequent scan runs
@@ -142,17 +166,35 @@ func TestRepositoryIntegrationDeduplicationBaselinesChecksAndSeed(t *testing.T) 
 		t.Fatalf("set false_positive: %v", err)
 	}
 
-	// Second scan_run_id -> same finding ID, occurrence_count becomes 2, status stays false_positive
+	// Newer scan_run_id -> occurrence_count becomes 2, last_seen_at advances, detection_mode updates, status stays false_positive
+	newerAt := now.Add(time.Minute).Truncate(time.Microsecond)
 	inRun2 := in
 	inRun2.ScanRunID = run2ID
-	inRun2.DetectedAt = now.Add(time.Minute)
+	inRun2.DetectionMode = ModeGreyBox
+	inRun2.DetectedAt = newerAt
 	f2, isNew, err := repo.UpsertFindingAndOccurrence(ctx, inRun2)
 	if err != nil || isNew || f2.ID != f1.ID || f2.OccurrenceCount != 2 || f2.Status != FindingStatusFalsePositive {
 		t.Fatalf("expected deduped count=2 preserving false_positive, got %+v isNew=%v err=%v", f2, isNew, err)
 	}
+	if f2.DetectionMode != ModeGreyBox || !f2.LastSeenAt.Equal(newerAt) {
+		t.Fatalf("expected newer occurrence to advance last_seen_at/mode, got %+v", f2)
+	}
+
+	// Older new scan_run_id -> occurrence_count becomes 3, last_seen_at & detection_mode NOT regressed, status stays false_positive
+	inRunOld := in
+	inRunOld.ScanRunID = runOldID
+	inRunOld.DetectionMode = ModeWhiteBox
+	inRunOld.DetectedAt = now.Add(-time.Hour)
+	f3, isNew, err := repo.UpsertFindingAndOccurrence(ctx, inRunOld)
+	if err != nil || isNew || f3.ID != f1.ID || f3.OccurrenceCount != 3 || f3.Status != FindingStatusFalsePositive {
+		t.Fatalf("expected deduped count=3 preserving false_positive, got %+v isNew=%v err=%v", f3, isNew, err)
+	}
+	if f3.DetectionMode != ModeGreyBox || !f3.LastSeenAt.Equal(newerAt) {
+		t.Fatalf("older occurrence regressed metadata: got mode=%q last_seen_at=%v, want mode=%q last_seen_at=%v", f3.DetectionMode, f3.LastSeenAt, ModeGreyBox, newerAt)
+	}
 	var occCount int64
-	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM finding_occurrences WHERE finding_id = ?", f1.ID).Scan(&occCount).Error; err != nil || occCount != 2 {
-		t.Fatalf("expected 2 finding_occurrences rows, got %d err=%v", occCount, err)
+	if err := db.WithContext(ctx).Raw("SELECT count(*) FROM finding_occurrences WHERE finding_id = ?", f1.ID).Scan(&occCount).Error; err != nil || occCount != 3 {
+		t.Fatalf("expected 3 finding_occurrences rows, got %d err=%v", occCount, err)
 	}
 
 	// Different asset with same rule & location -> distinct finding row
