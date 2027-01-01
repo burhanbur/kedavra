@@ -8,6 +8,7 @@ Dokumen hidup untuk mencatat setiap perubahan arah, ide baru, keputusan arsitekt
   - Kebijakan **Zero Raw Secret**: wajib client-side redaction untuk `.env` & log, tolak `.pem`/`.key`/`.pfx`/`.p12`/`.sql`, auto-purge log mentah & ZIP setelah analisis.
   - **Dual Source Input** Phase 3: koneksi **Git repo read-only** (`asset_repositories`) **dan** **upload `.zip`** (`whitebox_artifacts` + `whitebox_scans`).
   - Phase 2.5 ditambah `[P2-10]` **Grey-Box Auth Profiles** (`greybox_auth_profiles`).
+  - **Laravel** ditambahkan secara eksplisit ke playbook & hardening khusus (bersama WordPress, OJS, dan CodeIgniter 3): `APP_DEBUG`, `APP_ENV`, `TrustedProxies`, cookie/Sanctum/CORS, blokir eksekusi PHP di `storage/`/`public/storage`, dan audit Blade `{!! !!}` XSS.
 - **Cakupan Penuh OWASP Top 10:2025**: Ditambahkan `docs/OWASP_MAPPING.md` & `docs/adr/0005-owasp-top-10-2025-coverage.md`.
   - Cek otomatis Phase 2 diperluas dengan `mixed_content` & TLS version/cipher (`A04:2025`), `sri_integrity` (`A08:2025`), dan `verbose_errors` / debug leak (`A10:2025`).
   - Phase 2.5 ditambah `[P2-09]` **Guided OWASP Top 10:2025 Checklist** (`checklist_templates`, `assessments`, `assessment_items`) dengan promosi item gagal ke `findings` (`source = 'manual'`).

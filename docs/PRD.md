@@ -85,7 +85,7 @@ Membangun platform keamanan web terpadu yang:
 - **White-Box Safe Config & Gateway Auditor (Stack Wizard)**:
   - Redacted `.env` checker dengan **client-side redaction di browser** (Laravel, CodeIgniter 3, Express, Go Fiber) — nilai rahasia tidak pernah dikirim ke server Kedavra.
   - Audit config **Nginx / Apache2 / HAProxy** (cek `X-Forwarded-For`/`Proto`, `TrustedProxies`, TLS termination, `server_tokens`, `autoindex`, blokir `.env`/`.git`/`.sql`, security headers, timeout & body size limit).
-  - Preset khusus **WordPress, OJS, dan CodeIgniter 3** (fokus hardening upload folder, versi EOL/plugin berisiko, & pencegahan webshell/judol).
+  - Playbook & hardening khusus **Laravel** (`APP_DEBUG`, `APP_ENV`, `TrustedProxies` di balik HAProxy/Nginx/Apache2, cookie/Sanctum/CORS, larangan eksekusi PHP di `storage/`/`public/storage`, audit Blade `{!! !!}` XSS, proteksi `.env`/`.git`), serta **WordPress, OJS, dan CodeIgniter 3** (fokus hardening upload folder, versi EOL/plugin berisiko, & pencegahan webshell/judol).
 - **White-Box Source Code SAST & Secret Scan (Dual Input)**:
   - Mendukung **koneksi Git repo read-only** (`github`, `gitlab`, `gitea`, atau Git internal via allowlist `ALLOWED_GIT_HOSTS`) **dan** **upload file `.zip`** terproteksi (anti Zip-Slip/Zip-Bomb).
   - Jalankan aturan SAST terkurasi (mis. Semgrep untuk Laravel/CI3/WordPress/OJS/Express/Go Fiber/React) + secret scan (melaporkan *file & baris*, bukan nilai secret) lalu hapus workspace segera.

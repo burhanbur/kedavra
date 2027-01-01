@@ -55,7 +55,7 @@ Setiap item disimpan di tabel `checklist_templates` (`framework = 'owasp-2025'`)
 ## 3.5 Kontribusi Mode White-Box & Grey-Box terhadap OWASP Top 10:2025
 
 - **Grey-Box (Phase 2.5)**: memperkuat **`A01`** (akses kontrol terautentikasi) & **`A07`** (session/auth flow).
-- **White-Box Config & Gateway (Phase 3)**: memperkuat **`A02`**, **`A04`**, & **`A10`** (`APP_DEBUG`, `TrustedProxies`, HAProxy/Nginx/Apache2).
+- **White-Box Config & Gateway (Phase 3)**: memperkuat **`A02`**, **`A04`**, & **`A10`** (`APP_DEBUG`, `TrustedProxies`, HAProxy/Nginx/Apache2), plus **playbook hardening khusus Laravel** (`storage/` non-eksekusi, cookie/Sanctum/CORS, proteksi `.env`/`.git`, Blade `{!! !!}` XSS), **WordPress**, **OJS**, dan **CodeIgniter 3**.
 - **White-Box Source Code SAST & Secret Scan (Phase 3)**: memperkuat **`A01`**, **`A05`** (SQLi/XSS/Cmd injection di Laravel/CI3/WP/OJS/Express/Go Fiber/React), **`A07`**, **`A08`**, & deteksi hardcoded secret (`secret_leak`).
 - **White-Box Log Anomaly (Phase 3)**: memperkuat **`A09`** & investigasi pasca-insiden (`log_anomaly`, indikasi webshell/brute-force).
 
