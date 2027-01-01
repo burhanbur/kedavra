@@ -849,6 +849,94 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/assets/{id}/scans:
+    get:
+      tags: [Scans]
+      summary: Riwayat scan untuk satu website
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: per_page, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: Riwayat scan berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanRunListEnvelope" }
+        "403":
+          description: Membutuhkan permission scans.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    post:
+      tags: [Scans]
+      summary: Mulai job scan asinkron (antrean Asynq scan:run)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScanTriggerRequest" }
+      responses:
+        "202":
+          description: Scan berhasil dimasukkan ke antrean.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanRunEnvelope" }
+        "403":
+          description: Asset belum terverifikasi, profil active tanpa approval, atau tanpa permission scans.create.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Scan lain untuk website ini masih aktif/antre.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/scans/{id}:
+    get:
+      tags: [Scans]
+      summary: Detail progres dan hasil check satu scan run
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Detail scan berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanRunEnvelope" }
+        "404":
+          description: Scan run tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/scans/{id}/cancel:
+    post:
+      tags: [Scans]
+      summary: Batalkan scan yang sedang antre atau berjalan
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Scan berhasil dibatalkan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanRunEnvelope" }
+        "409":
+          description: Scan sudah selesai atau dibatalkan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1431,3 +1519,60 @@ components:
             data:
               type: array
               items: { $ref: "#/components/schemas/VerificationData" }
+    ScanTriggerRequest:
+      type: object
+      required: [profile]
+      properties:
+        profile: { type: string, enum: [passive, safe, standard, active] }
+        mode: { type: string, enum: [black_box], default: black_box }
+    ScanCheckData:
+      type: object
+      required: [id, check_key, status, duration_ms, details, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        check_key: { type: string }
+        status: { type: string, enum: [passed, warning, failed, skipped, error] }
+        duration_ms: { type: integer, minimum: 0 }
+        summary: { type: string, nullable: true }
+        details: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+    ScanRunData:
+      type: object
+      required: [id, asset_id, mode, profile, status, target_url, critical_count, high_count, medium_count, low_count, info_count, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        mode: { type: string, enum: [black_box, grey_box, white_box] }
+        profile: { type: string, enum: [passive, safe, standard, active] }
+        status: { type: string, enum: [queued, running, completed, failed, cancelled] }
+        target_url: { type: string, format: uri }
+        resolved_ip: { type: string, nullable: true }
+        health_score: { type: integer, minimum: 0, maximum: 100, nullable: true }
+        critical_count: { type: integer, minimum: 0 }
+        high_count: { type: integer, minimum: 0 }
+        medium_count: { type: integer, minimum: 0 }
+        low_count: { type: integer, minimum: 0 }
+        info_count: { type: integer, minimum: 0 }
+        error_message: { type: string, nullable: true }
+        started_at: { type: string, format: date-time, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        checks:
+          type: array
+          items: { $ref: "#/components/schemas/ScanCheckData" }
+    ScanRunEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/ScanRunData" }
+    ScanRunListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/ScanRunData" }
+            meta: { $ref: "#/components/schemas/PaginationMeta" }

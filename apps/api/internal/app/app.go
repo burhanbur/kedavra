@@ -13,9 +13,11 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
+	platformqueue "github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	platformredis "github.com/bmafazi/kedavra/apps/api/internal/platform/redis"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	platformtoken "github.com/bmafazi/kedavra/apps/api/internal/platform/token"
@@ -31,6 +33,7 @@ type Application struct {
 	logger *slog.Logger
 	db     *gorm.DB
 	redis  *redisclient.Client
+	queue  *platformqueue.Client
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Application, error) {
@@ -82,6 +85,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		_ = platformdatabase.Close(db)
 		return nil, err
 	}
+	queueClient := platformqueue.NewClient(cfg.Redis)
+	scanHandler := scan.NewHandler(
+		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger),
+		validator,
+	)
 	verificationHandler := verification.NewHandler(
 		verification.NewService(verification.NewRepository(db), auditLogService, verification.NewVerifier(safeClient, nil)),
 		validator,
@@ -104,6 +112,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		AuditLog:          auditLogHandler,
 		Asset:             assetHandler,
 		Verification:      verificationHandler,
+		Scan:              scanHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,
@@ -115,6 +124,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		logger: logger,
 		db:     db,
 		redis:  redisClient,
+		queue:  queueClient,
 	}, nil
 }
 
@@ -133,6 +143,9 @@ func (a *Application) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	if err := a.HTTP.ShutdownWithContext(ctx); err != nil {
 		shutdownErr = fmt.Errorf("shutdown HTTP server: %w", err)
+	}
+	if a.queue != nil {
+		_ = a.queue.Close()
 	}
 	if err := a.redis.Close(); err != nil {
 		a.logger.Error("failed to close Redis", "error", err)

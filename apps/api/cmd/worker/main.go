@@ -9,8 +9,12 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	"github.com/bmafazi/kedavra/apps/api/internal/jobs"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	platformlogger "github.com/bmafazi/kedavra/apps/api/internal/platform/logger"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	"github.com/hibiken/asynq"
 )
 
@@ -30,8 +34,39 @@ func run(logger *slog.Logger) error {
 	logger = platformlogger.New(os.Stdout, cfg.Log.Level)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	db, err := platformdatabase.Open(ctx, cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = platformdatabase.Close(db) }()
+
+	safeClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout:         cfg.Scanner.Timeout,
+		MaxBodyBytes:    cfg.Scanner.MaxBodyBytes,
+		MaxRedirects:    cfg.Scanner.MaxRedirects,
+		AllowLabTargets: cfg.Scanner.AllowLabTargets,
+		LabAllowedHosts: cfg.Scanner.LabAllowedHosts,
+		Environment:     cfg.App.Environment,
+	})
+	if err != nil {
+		return err
+	}
+
+	scanService := scan.NewService(
+		scan.NewRepository(db),
+		auditlog.NewService(auditlog.NewRepository(db)),
+		nil,
+		safeClient,
+		[]scan.ScannerCheck{scan.ReachabilityCheck{}},
+		scan.PolicyFromConfig(cfg),
+		logger,
+	)
+
 	mux := asynq.NewServeMux()
 	mux.HandleFunc(jobs.ExampleType, jobs.ExampleHandler(logger))
+	mux.HandleFunc(scan.TaskScanRun, scanService.WorkerHandler())
+
 	worker := queue.NewWorker(cfg, logger)
 	if err := worker.Start(mux); err != nil {
 		return err

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bmafazi/kedavra/apps/api/internal/shared/pagination"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,6 +16,8 @@ import (
 var (
 	ErrNotFound             = errors.New("scan record not found")
 	ErrScanRunAssetMismatch = errors.New("scan run does not belong to finding asset")
+	ErrActiveScanExists     = errors.New("active scan already exists for asset")
+	ErrScanNotCancellable   = errors.New("scan run is no longer cancellable")
 )
 
 type Repository struct {
@@ -378,4 +381,181 @@ func (r *Repository) SeedDefaultKeywordRules(ctx context.Context) (int64, error)
 		return 0, fmt.Errorf("count keyword rules: %w", err)
 	}
 	return total, nil
+}
+
+func (r *Repository) WithinTxWithDB(ctx context.Context, fn func(txRepo *Repository, tx *gorm.DB) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(NewRepository(tx), tx)
+	})
+}
+
+func (r *Repository) GetAssetTarget(ctx context.Context, assetID uuid.UUID) (AssetTarget, error) {
+	return r.getAssetTarget(ctx, assetID, false)
+}
+
+func (r *Repository) GetAssetForUpdate(ctx context.Context, assetID uuid.UUID) (AssetTarget, error) {
+	return r.getAssetTarget(ctx, assetID, true)
+}
+
+func (r *Repository) getAssetTarget(ctx context.Context, assetID uuid.UUID, forUpdate bool) (AssetTarget, error) {
+	var row AssetTarget
+	q := r.db.WithContext(ctx).
+		Table("assets").
+		Select("id, base_url, hostname, environment, verification_status, active_scan_approved_by, active_scan_approved_at").
+		Where("id = ? AND deleted_at IS NULL", assetID)
+	if forUpdate {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	err := q.Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return AssetTarget{}, ErrNotFound
+	}
+	if err != nil {
+		return AssetTarget{}, fmt.Errorf("load asset target: %w", err)
+	}
+	return row, nil
+}
+
+func (r *Repository) GetScanRunForUpdate(ctx context.Context, id uuid.UUID) (ScanRun, error) {
+	var run ScanRun
+	err := r.db.WithContext(ctx).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ?", id).
+		First(&run).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ScanRun{}, ErrNotFound
+	}
+	if err != nil {
+		return ScanRun{}, fmt.Errorf("lock scan run: %w", err)
+	}
+	return run, nil
+}
+
+func (r *Repository) HasActiveScanForAsset(ctx context.Context, assetID uuid.UUID) (bool, error) {
+	var count int64
+	if err := r.db.WithContext(ctx).
+		Model(&ScanRun{}).
+		Where("asset_id = ? AND status IN ?", assetID, []string{RunStatusQueued, RunStatusRunning}).
+		Count(&count).Error; err != nil {
+		return false, fmt.Errorf("count active scans: %w", err)
+	}
+	return count > 0, nil
+}
+
+func (r *Repository) ListScanRunsByAsset(ctx context.Context, assetID uuid.UUID, params pagination.Params) ([]ScanRun, int64, error) {
+	q := r.db.WithContext(ctx).Model(&ScanRun{}).Where("asset_id = ?", assetID)
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("count scan runs: %w", err)
+	}
+	var rows []ScanRun
+	if err := q.Order("created_at DESC, id DESC").Limit(params.PerPage).Offset(params.Offset()).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("list scan runs: %w", err)
+	}
+	return rows, total, nil
+}
+
+func (r *Repository) ListScanChecksByRun(ctx context.Context, runID uuid.UUID) ([]ScanCheck, error) {
+	var rows []ScanCheck
+	if err := r.db.WithContext(ctx).
+		Where("scan_run_id = ?", runID).
+		Order("created_at ASC, check_key ASC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list scan checks: %w", err)
+	}
+	return rows, nil
+}
+
+func (r *Repository) MarkScanRunFailed(ctx context.Context, id uuid.UUID, message string, finishedAt time.Time) error {
+	return r.db.WithContext(ctx).Model(&ScanRun{}).Where("id = ?", id).Updates(map[string]any{
+		"status":        RunStatusFailed,
+		"error_message": message,
+		"finished_at":   finishedAt,
+	}).Error
+}
+
+func (r *Repository) MarkScanRunCancelled(ctx context.Context, id uuid.UUID, message string, finishedAt time.Time) error {
+	res := r.db.WithContext(ctx).Model(&ScanRun{}).
+		Where("id = ? AND status IN ?", id, []string{RunStatusQueued, RunStatusRunning}).
+		Updates(map[string]any{
+			"status":        RunStatusCancelled,
+			"error_message": message,
+			"finished_at":   finishedAt,
+		})
+	if res.Error != nil {
+		return fmt.Errorf("cancel scan run: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return ErrScanNotCancellable
+	}
+	return nil
+}
+
+func (r *Repository) ResolveMissingFindingsForChecks(ctx context.Context, assetID uuid.UUID, completedCheckKeys []string, seenFindingIDs []uuid.UUID, now time.Time) error {
+	if len(completedCheckKeys) == 0 {
+		return nil
+	}
+	sub := r.db.WithContext(ctx).
+		Table("finding_occurrences").
+		Select("finding_id").
+		Where("check_key IN ?", completedCheckKeys)
+
+	q := r.db.WithContext(ctx).
+		Model(&Finding{}).
+		Where("asset_id = ? AND source = ? AND status IN ? AND id IN (?)",
+			assetID, SourceAutomated, []string{FindingStatusOpen, FindingStatusInProgress}, sub)
+	if len(seenFindingIDs) > 0 {
+		q = q.Where("id NOT IN ?", seenFindingIDs)
+	}
+	if err := q.Updates(map[string]any{
+		"status":      FindingStatusResolved,
+		"resolved_at": now,
+		"updated_at":  now,
+	}).Error; err != nil {
+		return fmt.Errorf("resolve missing findings: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) CountActiveFindingsBySeverity(ctx context.Context, assetID uuid.UUID) (SeverityCounts, error) {
+	type bucket struct {
+		Severity string
+		Total    int
+	}
+	var rows []bucket
+	if err := r.db.WithContext(ctx).
+		Model(&Finding{}).
+		Select("severity, count(*) AS total").
+		Where("asset_id = ? AND status IN ?", assetID, []string{FindingStatusOpen, FindingStatusInProgress}).
+		Group("severity").
+		Scan(&rows).Error; err != nil {
+		return SeverityCounts{}, fmt.Errorf("count active findings by severity: %w", err)
+	}
+	var out SeverityCounts
+	for _, row := range rows {
+		switch row.Severity {
+		case SeverityCritical:
+			out.Critical = row.Total
+		case SeverityHigh:
+			out.High = row.Total
+		case SeverityMedium:
+			out.Medium = row.Total
+		case SeverityLow:
+			out.Low = row.Total
+		case SeverityInfo:
+			out.Info = row.Total
+		}
+	}
+	return out, nil
+}
+
+func (r *Repository) UpdateAssetHealth(ctx context.Context, assetID uuid.UUID, score int, scannedAt time.Time) error {
+	return r.db.WithContext(ctx).
+		Table("assets").
+		Where("id = ? AND deleted_at IS NULL", assetID).
+		Updates(map[string]any{
+			"health_score": score,
+			"last_scan_at": scannedAt,
+			"updated_at":   scannedAt,
+		}).Error
 }
