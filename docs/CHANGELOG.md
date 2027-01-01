@@ -3,6 +3,7 @@
 Dokumen hidup untuk mencatat setiap perubahan arah, ide baru, keputusan arsitektur, dan pembaruan setup agar `docs/` selalu menjadi **Single Source of Truth**.
 
 ## 2027-01-01 — Setup Awal, DBML ERD, Ollama, OWASP 2025 & White/Grey-Box Suite
+- **Prompt Reviewer Otomatis**: Setiap tiket yang pindah ke `Review` wajib disertai prompt review siap copy-paste untuk ChatGPT 6.2-Sol (dicatat di `AGENTS.md`).
 - **Konvensi Commit & Review Workflow**: Ditambahkan ke `AGENTS.md` — commit dari tiket wajib format `[KEDAVR-XX] feat/chore/fix: <pesan>`, non-tiket seperti biasa; status PRIMA mengikuti `To Do` → `In Progress` → `Review` → (`Revised` bila ada temuan review) → `Completed`.
 - **PRIMA Modules & Tickets Dibuat**: 5 modul (Phase 1, 2, 2.5, 3, 4), 1 Note arsitektur (`note #16`), dan **26 tiket (`KEDAVR-1` s/d `KEDAVR-26`)** lengkap dengan checklist DoD (seluruhnya di-assign ke Burhan Mafazi).
 - **Mode Black-Box / Grey-Box / White-Box & Stack Kantor**: Ditambahkan `docs/adr/0006-testing-modes-and-whitebox-suite.md`.
