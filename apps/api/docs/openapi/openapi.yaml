@@ -937,6 +937,346 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
+  /api/v1/assets/{id}/findings:
+    get:
+      tags: [Findings]
+      summary: Daftar temuan keamanan untuk satu website
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: status, schema: { type: string, enum: [open, in_progress, resolved, accepted_risk, false_positive] } }
+        - { in: query, name: severity, schema: { type: string, enum: [critical, high, medium, low, info] } }
+        - { in: query, name: category, schema: { type: string } }
+        - { in: query, name: source, schema: { type: string, enum: [automated, manual] } }
+        - { in: query, name: detection_mode, schema: { type: string, enum: [black_box, grey_box, white_box] } }
+        - { in: query, name: rule_code, schema: { type: string } }
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: per_page, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: Daftar temuan website berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FindingListEnvelope" }
+        "403":
+          description: Membutuhkan permission findings.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Website tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/findings:
+    get:
+      tags: [Findings]
+      summary: Daftar dan filter seluruh temuan keamanan
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: query, name: asset_id, schema: { type: string, format: uuid } }
+        - { in: query, name: status, schema: { type: string, enum: [open, in_progress, resolved, accepted_risk, false_positive] } }
+        - { in: query, name: severity, schema: { type: string, enum: [critical, high, medium, low, info] } }
+        - { in: query, name: category, schema: { type: string } }
+        - { in: query, name: source, schema: { type: string, enum: [automated, manual] } }
+        - { in: query, name: detection_mode, schema: { type: string, enum: [black_box, grey_box, white_box] } }
+        - { in: query, name: rule_code, schema: { type: string } }
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: per_page, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: Daftar temuan berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FindingListEnvelope" }
+        "400":
+          description: Filter atau pagination tidak valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: Membutuhkan permission findings.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/findings/{id}:
+    get:
+      tags: [Findings]
+      summary: Detail temuan beserta riwayat occurrence teredaksi dan remediation playbook
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Detail temuan berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FindingEnvelope" }
+        "404":
+          description: Temuan tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/findings/{id}/status:
+    patch:
+      tags: [Findings]
+      summary: Perbarui status triase temuan (tercatat di audit_logs)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateFindingStatusRequest" }
+      responses:
+        "200":
+          description: Status temuan berhasil diperbarui.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FindingEnvelope" }
+        "403":
+          description: Membutuhkan permission findings.update.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Transisi status tidak diizinkan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi input gagal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/findings/{id}/rescan:
+    post:
+      tags: [Findings]
+      summary: Jalankan re-scan verifikasi (safe) untuk aset pemilik temuan
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "202":
+          description: Re-scan verifikasi berhasil dimasukkan ke antrean.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanRunEnvelope" }
+        "403":
+          description: Membutuhkan permission scans.create atau website belum terverifikasi.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Scan lain untuk website ini masih aktif.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/assets/{id}/baselines:
+    get:
+      tags: [Baselines]
+      summary: Riwayat snapshot baseline halaman untuk satu website
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: page_path, schema: { type: string } }
+        - { in: query, name: is_approved, schema: { type: boolean } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: per_page, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: Riwayat baseline berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BaselineListEnvelope" }
+        "403":
+          description: Membutuhkan permission baselines.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    post:
+      tags: [Baselines]
+      summary: Simpan snapshot baseline halaman baru (opsional langsung disetujui)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateBaselineRequest" }
+      responses:
+        "201":
+          description: Baseline berhasil disimpan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BaselineEnvelope" }
+        "403":
+          description: Membutuhkan permission baselines.manage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi hash atau input gagal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/assets/{id}/baselines/{baselineId}/approve:
+    post:
+      tags: [Baselines]
+      summary: Setujui satu baseline secara atomik (menggantikan baseline disetujui sebelumnya pada path sama)
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: baselineId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Baseline berhasil disetujui.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BaselineEnvelope" }
+        "403":
+          description: Membutuhkan permission baselines.manage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: Baseline tidak ditemukan untuk website ini.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/rules/keywords:
+    get:
+      tags: [Rules]
+      summary: Daftar aturan keyword anti-judol
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: query, name: category, schema: { type: string, enum: [judol, slot, togel, spam, phishing] } }
+        - { in: query, name: match_type, schema: { type: string, enum: [substring, word, regex] } }
+        - { in: query, name: is_active, schema: { type: boolean } }
+        - { in: query, name: search, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: per_page, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: Daftar aturan keyword berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeywordRuleListEnvelope" }
+        "403":
+          description: Membutuhkan permission rules.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    post:
+      tags: [Rules]
+      summary: Tambah aturan keyword anti-judol baru (dengan validasi regex aman anti-ReDoS)
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateKeywordRuleRequest" }
+      responses:
+        "201":
+          description: Aturan keyword berhasil dibuat.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeywordRuleEnvelope" }
+        "403":
+          description: Membutuhkan permission rules.manage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "409":
+          description: Kombinasi keyword, match_type, dan category sudah ada.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi input atau pola regex tidak aman.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/rules/keywords/{id}:
+    get:
+      tags: [Rules]
+      summary: Detail satu aturan keyword anti-judol
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Detail aturan keyword berhasil diambil.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeywordRuleEnvelope" }
+        "404":
+          description: Aturan keyword tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    patch:
+      tags: [Rules]
+      summary: Perbarui aturan keyword anti-judol
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateKeywordRuleRequest" }
+      responses:
+        "200":
+          description: Aturan keyword berhasil diperbarui.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KeywordRuleEnvelope" }
+        "409":
+          description: Duplikat aturan keyword.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "422":
+          description: Validasi input atau pola regex tidak aman.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    delete:
+      tags: [Rules]
+      summary: Hapus aturan keyword anti-judol
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Aturan keyword berhasil dihapus.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+        "404":
+          description: Aturan keyword tidak ditemukan.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1575,4 +1915,169 @@ components:
             data:
               type: array
               items: { $ref: "#/components/schemas/ScanRunData" }
+            meta: { $ref: "#/components/schemas/PaginationMeta" }
+    UpdateFindingStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [open, in_progress, resolved, accepted_risk, false_positive] }
+    PlaybookResolution:
+      type: object
+      required: [rule_code, title, summary_plain, impact_plain, remediation_steps, app_stack, stack_guidance, proxy_type, proxy_guidance]
+      properties:
+        rule_code: { type: string }
+        title: { type: string }
+        summary_plain: { type: string }
+        impact_plain: { type: string }
+        remediation_steps: { type: string }
+        app_stack: { type: string }
+        stack_guidance: { type: string }
+        proxy_type: { type: string }
+        proxy_guidance: { type: string }
+    FindingOccurrenceData:
+      type: object
+      required: [id, scan_run_id, check_key, evidence_redacted, detected_at]
+      properties:
+        id: { type: string, format: uuid }
+        scan_run_id: { type: string, format: uuid }
+        check_key: { type: string }
+        evidence_redacted: { type: object, additionalProperties: true }
+        detected_at: { type: string, format: date-time }
+    FindingData:
+      type: object
+      required: [id, asset_id, rule_code, category, severity, status, source, detection_mode, title, summary_plain, impact_plain, remediation_steps, occurrence_count, first_seen_at, last_seen_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        rule_code: { type: string }
+        category: { type: string }
+        severity: { type: string, enum: [critical, high, medium, low, info] }
+        status: { type: string, enum: [open, in_progress, resolved, accepted_risk, false_positive] }
+        source: { type: string, enum: [automated, manual] }
+        detection_mode: { type: string, enum: [black_box, grey_box, white_box] }
+        title: { type: string }
+        summary_plain: { type: string }
+        impact_plain: { type: string }
+        remediation_steps: { type: string }
+        owasp_category: { type: string, nullable: true }
+        cwe_id: { type: string, nullable: true }
+        affected_url: { type: string, nullable: true }
+        occurrence_count: { type: integer, minimum: 1 }
+        first_seen_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        assigned_to: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        playbook: { $ref: "#/components/schemas/PlaybookResolution" }
+        occurrences:
+          type: array
+          items: { $ref: "#/components/schemas/FindingOccurrenceData" }
+    FindingEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/FindingData" }
+    FindingListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/FindingData" }
+            meta: { $ref: "#/components/schemas/PaginationMeta" }
+    CreateBaselineRequest:
+      type: object
+      required: [content_hash]
+      properties:
+        page_path: { type: string, maxLength: 512, default: "/" }
+        content_hash: { type: string, minLength: 64, maxLength: 64 }
+        title: { type: string, maxLength: 255, nullable: true }
+        external_domains:
+          type: array
+          maxItems: 50
+          items: { type: string }
+        script_sources:
+          type: array
+          maxItems: 50
+          items: { type: string }
+        outbound_link_count: { type: integer, minimum: 0, maximum: 100000, default: 0 }
+        approve: { type: boolean, default: false }
+    BaselineData:
+      type: object
+      required: [id, asset_id, page_path, content_hash, external_domains, script_sources, outbound_link_count, is_approved, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        page_path: { type: string }
+        content_hash: { type: string }
+        title: { type: string, nullable: true }
+        external_domains: { type: array, items: { type: string } }
+        script_sources: { type: array, items: { type: string } }
+        outbound_link_count: { type: integer, minimum: 0 }
+        is_approved: { type: boolean }
+        approved_by: { type: string, format: uuid, nullable: true }
+        approved_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    BaselineEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/BaselineData" }
+    BaselineListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/BaselineData" }
+            meta: { $ref: "#/components/schemas/PaginationMeta" }
+    CreateKeywordRuleRequest:
+      type: object
+      required: [keyword, match_type, category, weight]
+      properties:
+        keyword: { type: string, minLength: 2, maxLength: 150 }
+        match_type: { type: string, enum: [substring, word, regex] }
+        category: { type: string, enum: [judol, slot, togel, spam, phishing] }
+        weight: { type: integer, minimum: 1, maximum: 100 }
+        is_active: { type: boolean, default: true }
+    UpdateKeywordRuleRequest:
+      type: object
+      properties:
+        keyword: { type: string, minLength: 2, maxLength: 150 }
+        match_type: { type: string, enum: [substring, word, regex] }
+        category: { type: string, enum: [judol, slot, togel, spam, phishing] }
+        weight: { type: integer, minimum: 1, maximum: 100 }
+        is_active: { type: boolean }
+    KeywordRuleData:
+      type: object
+      required: [id, keyword, match_type, category, weight, is_active, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        keyword: { type: string }
+        match_type: { type: string, enum: [substring, word, regex] }
+        category: { type: string, enum: [judol, slot, togel, spam, phishing] }
+        weight: { type: integer, minimum: 1, maximum: 100 }
+        is_active: { type: boolean }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    KeywordRuleEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/KeywordRuleData" }
+    KeywordRuleListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/KeywordRuleData" }
             meta: { $ref: "#/components/schemas/PaginationMeta" }
