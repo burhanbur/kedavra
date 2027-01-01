@@ -23,6 +23,7 @@ Fokus utama:
 - `docs/SECURITY_ARCHITECTURE.md` — threat model & guardrail keamanan
 - `docs/ROADMAP.md` — urutan phase & rencana tiket
 - `docs/adr/` — Architecture Decision Records
+- `docs/AI_REVIEW_PROTOCOL.md` — kesepakatan dua agent (anti over-engineering, pakem modul, & format prompt ping-pong)
 - `docs/CHANGELOG.md` — log kronologis keputusan & perubahan
 - `apps/api/docs/openapi/` — kontrak HTTP API
 
@@ -58,4 +59,5 @@ Satu tiket baru boleh pindah ke status **Review** jika:
 - **Commit dari tiket PRIMA**: wajib diawali kode tiket, format `[KEDAVR-XX] feat/chore/fix: <pesan commit>` (contoh: `[KEDAVR-1] chore: align Kedavra branding, env, and monorepo ports`).
 - **Commit tanpa tiket** (mis. pembaruan aturan/catatan kecil): gunakan pesan commit standar biasa (contoh: `docs: ...`).
 - **Alur status tiket PRIMA**: `To Do` → `In Progress` → **`Review`** (setelah DoD & verifikasi lulus) → **`Revised`** (bila hasil review menemukan revisi) → `Review` → `Completed`.
+- **Wajib Prompt Ping-Pong**: tiap kali tiket masuk **`Review`**, AI Agent 1 wajib menyertakan prompt review siap copas mengikuti `docs/AI_REVIEW_PROTOCOL.md` (jangan over-engineering; pisahkan `[BLOCKER]`, `[FOLLOW-UP]`, dan `[NIT]`).
 - **Prompt Reviewer Wajib**: setiap kali tiket dipindahkan ke status **`Review`**, sertakan prompt review siap copy-paste untuk ChatGPT 6.2-Sol (mencakup kode tiket, commit/diff command, scope & checklist DoD, fokus review keamanan yang relevan, dan format output verdict `APPROVE` / `REVISE`).
