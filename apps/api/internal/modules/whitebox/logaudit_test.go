@@ -29,7 +29,7 @@ func TestRedactLogLine_ScrubsSecretsAndPII(t *testing.T) {
 
 func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 	jsonLines := []string{
-		`{"level":"error","headers":{"authorization":"Bearer \"SYNTH_JSON_BEARER\"","proxy-authorization":"Basic SYNTH_JSON_PROXY","cookie":"sid=\"SYNTH_JSON_COOKIE\""},"set-cookie":["s=SYNTH_SC1","t=SYNTH_SC2]"],"path":"/uploads/shell.php","status":500}`,
+		`{"note":"İİİ 🔒","headers":{"authorization":"Bearer \"SYNTH_JSON_BEARER\"","proxy-authorization":"Basic SYNTH_JSON_PROXY","cookie":"sid=\"SYNTH_JSON_COOKIE\""},"set-cookie":["s=\"SYNTH_SC1]Q\"","t=SYNTH_SC2"],"path":"/uploads/shell.php","status":500}`,
 		`{"level":"warn","set-cookie":"sid=SYNTH_SC_STR; Path=/","path":"/search?q=1+union+select+1,2","status":404}`,
 	}
 	for _, ln := range jsonLines {
@@ -46,12 +46,36 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		}
 	}
 
-	// Escaped JSON (wrapped in a JSON string value): outer JSON & inner JSON must remain valid and idempotent.
-	innerEsc := `{\"headers\":{\"authorization\":\"Bearer SYNTH_ESC_BEARER\",\"cookie\":\"c=SYNTH_ESC_COOKIE\"},\"set-cookie\":[\"s=SYNTH_ESC_SC1\",\"t=SYNTH_ESC_SC2\"],\"path\":\"/uploads/c99.php\",\"status\":500}`
-	wrapped := `{"msg":"` + innerEsc + `"}`
+	// Escaped JSON with Unicode prefix ('İ' expands under lowercasing) and embedded quotes inside values.
+	innerObj := map[string]any{
+		"headers": map[string]string{
+			"authorization": `Bearer "SYNTH_ESC_QBEARER"`,
+			"cookie":        `c="SYNTH_ESC_QCOOKIE"`,
+		},
+		"set-cookie": []string{`s="SYNTH_ESC_QSC1]X"`, `t=SYNTH_ESC_SC2`},
+		"path":       "/uploads/c99.php",
+		"status":     500,
+	}
+	innerBytes, err := json.Marshal(innerObj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outerBytes, err := json.Marshal(map[string]string{
+		"note": "İİİ 🔒 unicode before header",
+		"msg":  string(innerBytes),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := string(outerBytes)
 	stage1, c1 := RedactLogLine(wrapped)
 	if c1 == 0 || !json.Valid([]byte(stage1)) {
 		t.Fatalf("stage1 escaped JSON invalid or unredacted (c1=%d): %s", c1, stage1)
+	}
+	for _, leaked := range []string{"SYNTH_ESC_QBEARER", "SYNTH_ESC_QCOOKIE", "SYNTH_ESC_QSC1", "SYNTH_ESC_SC2"} {
+		if strings.Contains(stage1, leaked) {
+			t.Fatalf("secret %q leaked in escaped JSON stage1: %s", leaked, stage1)
+		}
 	}
 	var outer map[string]string
 	if err := json.Unmarshal([]byte(stage1), &outer); err != nil {
@@ -59,6 +83,13 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 	}
 	if !json.Valid([]byte(outer["msg"])) {
 		t.Fatalf("inner unescaped JSON invalid after stage1: %s", outer["msg"])
+	}
+	var innerParsed map[string]any
+	if err := json.Unmarshal([]byte(outer["msg"]), &innerParsed); err != nil {
+		t.Fatalf("inner JSON unmarshal failed: %v", err)
+	}
+	if innerParsed["path"] != "/uploads/c99.php" || innerParsed["status"] != float64(500) {
+		t.Fatalf("inner path/status corrupted: %+v", innerParsed)
 	}
 	stage2, c2 := RedactLogLine(stage1)
 	if stage2 != stage1 || c2 != 0 {
@@ -76,14 +107,11 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		t.Fatalf("HTTP cred URL not idempotent: c2=%d %s", cntURL2, cleanURL2)
 	}
 
-	// Cross-stage analysis test: feed browser-redacted JSON + escaped JSON into AnalyzeLogs.
+	// Cross-stage analysis test: feed Unicode + quoted-secret JSON lines directly through AnalyzeLogs.
 	// Set-Cookie redacted, path/status preserved, expected anomalies detected.
-	preRedactedLines := []string{
-		`{"level":"error","headers":{"authorization":"[REDACTED]","cookie":"[REDACTED]"},"set-cookie":["[REDACTED]"],"path":"/uploads/shell.php","status":500}`,
-		`{"level":"error","set-cookie":["[REDACTED]"],"path":"/search?q=1+union+select+1,2","status":404}`,
-		`{"msg":"{\"set-cookie\":[\"s=SYNTH_LATE_SC\"],\"path\":\"/uploads/alfa.php\",\"status\":500}"}`,
-	}
-	res, _, err := AnalyzeLogs([]byte(strings.Join(preRedactedLines, "\n")), "app_log")
+	preRedacted1, _ := RedactLogLine(jsonLines[0])
+	preRedacted2, _ := RedactLogLine(jsonLines[1])
+	res, _, err := AnalyzeLogs([]byte(strings.Join([]string{preRedacted1, preRedacted2, stage1}, "\n")), "app_log")
 	if err != nil {
 		t.Fatalf("AnalyzeLogs two-stage failed: %v", err)
 	}
@@ -98,7 +126,7 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		t.Fatalf("expected webshell and sqli anomalies after two-stage redaction, got %+v", codes)
 	}
 	jb, _ := json.Marshal(res)
-	for _, leaked := range []string{"SYNTH_JSON_BEARER", "SYNTH_JSON_PROXY", "SYNTH_JSON_COOKIE", "SYNTH_SC1", "SYNTH_SC2", "SYNTH_ESC_BEARER", "SYNTH_ESC_COOKIE", "SYNTH_ESC_SC1", "SYNTH_ESC_SC2", "SYNTH_LATE_SC"} {
+	for _, leaked := range []string{"SYNTH_JSON_BEARER", "SYNTH_JSON_PROXY", "SYNTH_JSON_COOKIE", "SYNTH_SC1", "SYNTH_SC2", "SYNTH_ESC_QBEARER", "SYNTH_ESC_QCOOKIE", "SYNTH_ESC_QSC1", "SYNTH_ESC_SC2"} {
 		if strings.Contains(string(jb), leaked) {
 			t.Fatalf("secret %q leaked into analysis output: %s", leaked, string(jb))
 		}

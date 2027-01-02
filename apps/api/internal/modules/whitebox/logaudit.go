@@ -121,10 +121,75 @@ func isSpaceByte(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
+// matchASCIIKeyCI matches an ASCII lowercase header key at exact byte offset in s,
+// avoiding whole-line lowercasing which shifts offsets for Unicode characters like 'İ'.
+func matchASCIIKeyCI(s string, offset int, key string) bool {
+	if offset+len(key) > len(s) {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := s[offset+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != key[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// scanJSONStringEnd locates the closing delimiter of a JSON string starting at valStart
+// according to escape level:
+//   - plain JSON (escaped=false): closing `"` has an even number of preceding backslashes (bs%2==0).
+//   - escaped JSON (escaped=true): closing `\"` has bs%4==1; `\\\"` (bs%4==3) is a literal quote inside the value.
+// Returns (delimiterStart, delimiterLen, found).
+func scanJSONStringEnd(line string, valStart int, escaped bool) (int, int, bool) {
+	n := len(line)
+	p := valStart
+	for p < n {
+		if line[p] == '\\' {
+			bs := 0
+			for p+bs < n && line[p+bs] == '\\' {
+				bs++
+			}
+			if p+bs < n && line[p+bs] == '"' {
+				if escaped {
+					if bs%4 == 1 {
+						return p + bs - 1, 2, true
+					}
+					// bs%4 == 3 is an escaped quote inside the inner value; keep scanning.
+					// bs%2 == 0 means outer string delimiter boundary; treat as truncated inner string.
+					if bs%2 == 0 {
+						return -1, 0, false
+					}
+				} else {
+					if bs%2 == 0 {
+						return p + bs, 1, true
+					}
+				}
+				p += bs + 1
+				continue
+			}
+			p += bs
+			continue
+		}
+		if line[p] == '"' {
+			if !escaped {
+				return p, 1, true
+			}
+			// Unescaped `"` inside escaped JSON means outer string ended.
+			return -1, 0, false
+		}
+		p++
+	}
+	return -1, 0, false
+}
+
 // redactJSONHeadersLinear redacts Authorization/Proxy-Authorization and Cookie/Set-Cookie
-// in regular JSON and escaped JSON (\"key\":...) while preserving valid syntax and idempotency.
+// in regular JSON and escaped JSON (\"key\":...) without lowercasing the whole line,
+// handling embedded quotes according to escape level while keeping syntax valid and idempotent.
 func redactJSONHeadersLinear(line string) (string, int) {
-	lower := strings.ToLower(line)
 	var b strings.Builder
 	b.Grow(len(line))
 	n := len(line)
@@ -133,12 +198,30 @@ func redactJSONHeadersLinear(line string) (string, int) {
 	mutated := false
 
 	for i < n {
-		// Detect opening quote: `\"` (escaped JSON) or `"` (plain JSON)
+		// Detect opening quote: distinguish even backslashes (plain `"`) from odd backslashes (escaped `\"`).
 		escaped := false
 		qLen := 0
-		if line[i] == '\\' && i+1 < n && line[i+1] == '"' {
-			escaped = true
-			qLen = 2
+		if line[i] == '\\' {
+			bs := 0
+			for i+bs < n && line[i+bs] == '\\' {
+				bs++
+			}
+			if i+bs < n && line[i+bs] == '"' {
+				if bs%2 == 1 {
+					b.WriteString(line[i : i+bs-1])
+					i += bs - 1
+					escaped = true
+					qLen = 2
+				} else {
+					b.WriteString(line[i : i+bs])
+					i += bs
+					qLen = 1
+				}
+			} else {
+				b.WriteString(line[i : i+bs])
+				i += bs
+				continue
+			}
 		} else if line[i] == '"' {
 			qLen = 1
 		}
@@ -153,7 +236,7 @@ func redactJSONHeadersLinear(line string) (string, int) {
 		matchedKey := ""
 		for _, k := range sensitiveJSONHeaderKeys {
 			if keyStart+len(k)+qLen <= n &&
-				lower[keyStart:keyStart+len(k)] == k &&
+				matchASCIIKeyCI(line, keyStart, k) &&
 				line[keyStart+len(k):keyStart+len(k)+qLen] == q {
 				matchedKey = k
 				break
@@ -187,29 +270,9 @@ func redactJSONHeadersLinear(line string) (string, int) {
 		// Case 1: JSON string value
 		if pos+qLen <= n && line[pos:pos+qLen] == q {
 			valStart := pos + qLen
-			end := -1
-			p := valStart
-			for p < n {
-				if escaped {
-					if line[p] == '\\' && p+1 < n && line[p+1] == '"' {
-						end = p
-						break
-					}
-					p++
-				} else {
-					if line[p] == '\\' && p+1 < n {
-						p += 2
-						continue
-					}
-					if line[p] == '"' {
-						end = p
-						break
-					}
-					p++
-				}
-			}
+			end, delimLen, found := scanJSONStringEnd(line, valStart, escaped)
 			b.WriteString(line[i:valStart])
-			if end >= 0 {
+			if found {
 				val := line[valStart:end]
 				if val == "[REDACTED]" {
 					b.WriteString(val)
@@ -219,7 +282,7 @@ func redactJSONHeadersLinear(line string) (string, int) {
 					mutated = true
 				}
 				b.WriteString(q)
-				i = end + qLen
+				i = end + delimLen
 			} else {
 				// Truncated string: redact remaining text to prevent leak.
 				b.WriteString("[REDACTED]")
@@ -231,36 +294,19 @@ func redactJSONHeadersLinear(line string) (string, int) {
 			continue
 		}
 
-		// Case 2: JSON array value (e.g. "set-cookie": ["a=1", "b=2"])
+		// Case 2: JSON array value (e.g. "set-cookie": ["a=1", "b=\"2]\""])
 		if line[pos] == '[' {
 			arrStart := pos + 1
-			inStr := false
 			end := -1
 			p := arrStart
 			for p < n {
-				if inStr {
-					if escaped {
-						if line[p] == '\\' && p+1 < n && line[p+1] == '"' {
-							inStr = false
-							p += 2
-							continue
-						}
-						p++
-					} else {
-						if line[p] == '\\' && p+1 < n {
-							p += 2
-							continue
-						}
-						if line[p] == '"' {
-							inStr = false
-						}
-						p++
-					}
-					continue
-				}
 				if p+qLen <= n && line[p:p+qLen] == q {
-					inStr = true
-					p += qLen
+					strEnd, delimLen, found := scanJSONStringEnd(line, p+qLen, escaped)
+					if !found {
+						end = -1
+						break
+					}
+					p = strEnd + delimLen
 					continue
 				}
 				if line[p] == ']' {
@@ -270,9 +316,9 @@ func redactJSONHeadersLinear(line string) (string, int) {
 				p++
 			}
 			b.WriteString(line[i:arrStart])
+			alreadyRedacted := q + "[REDACTED]" + q
 			if end >= 0 {
 				inner := strings.TrimSpace(line[arrStart:end])
-				alreadyRedacted := q + "[REDACTED]" + q
 				if inner == alreadyRedacted {
 					b.WriteString(line[arrStart:end])
 				} else {
@@ -284,7 +330,7 @@ func redactJSONHeadersLinear(line string) (string, int) {
 				i = end + 1
 			} else {
 				// Truncated array: redact remaining text safely.
-				b.WriteString(q + "[REDACTED]" + q + "]")
+				b.WriteString(alreadyRedacted + "]")
 				count++
 				mutated = true
 				i = n

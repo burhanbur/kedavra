@@ -17,7 +17,7 @@ beforeEach(() => {
 })
 
 describe('WhiteboxLogPanel & log-redactor', () => {
-  it('redacts plain/JSON/escaped-JSON headers, cookies, HTTP credentials, and emails with trailing punctuation in outbound payload', async () => {
+  it('redacts plain/JSON/escaped-JSON headers with Unicode prefix and embedded quotes in outbound payload', async () => {
     analyzeSpy.mockResolvedValue({
       scan_id: 'l1',
       status: 'completed',
@@ -49,47 +49,35 @@ describe('WhiteboxLogPanel & log-redactor', () => {
       },
     })
 
-    const jsonLine =
-      '{"headers":{"authorization":"Bearer \\"SYNTH_JSON_AUTH\\"","cookie":"a=1; b=\\"SYNTH_JSON_CK\\""},"set-cookie":["s=SYNTH_JSON_SC1","t=SYNTH_JSON_SC2]"],"path":"/uploads/shell.php","status":500}'
-    const escapedLine =
-      '{"msg":"{\\"authorization\\":\\"Bearer SYNTH_ESC_AUTH\\",\\"set-cookie\\":[\\"s=SYNTH_ESC_SC1\\",\\"t=SYNTH_ESC_SC2\\"],\\"path\\":\\"/uploads/c99.php\\",\\"status\\":500}"}'
+    const jsonLine = JSON.stringify({
+      note: 'İİİ 🔒 unicode before header',
+      headers: {
+        authorization: 'Bearer "SYNTH_JSON_AUTH"',
+        cookie: 'a=1; b="SYNTH_JSON_CK"',
+      },
+      'set-cookie': ['s="SYNTH_JSON_SC1]Q"', 't=SYNTH_JSON_SC2'],
+      path: '/uploads/shell.php',
+      status: 500,
+    })
+
+    const innerEsc = JSON.stringify({
+      headers: {
+        authorization: 'Bearer "SYNTH_ESC_AUTH"',
+        cookie: 'c="SYNTH_ESC_CK"',
+      },
+      'set-cookie': ['s="SYNTH_ESC_SC1]Q"', 't=SYNTH_ESC_SC2'],
+      path: '/uploads/c99.php',
+      status: 500,
+    })
+    const escapedLine = JSON.stringify({
+      note: 'İİİ 🔒 sebelum escaped JSON',
+      msg: innerEsc,
+    })
+
     const textLine =
       '10.0.0.1 - Failed login for admin@example.org. "GET https://u:SYNTH_HTTP_PWD@app.test/uploads/shell.php?token=SYNTH_TOK HTTP/1.1" 200 "Authorization: Bearer SYNTH_BEARER" "Cookie: sid=SYNTH_COOKIE"'
 
     const raw = [jsonLine, escapedLine, textLine].join('\n')
-    const client = redactLogClientSide(raw)
-    expect(client.tooLarge).toBe(false)
-
-    // Verify JSON & escaped JSON remain valid syntax and idempotent after redaction.
-    const outLines = client.redacted.split('\n')
-    const parsedJson = JSON.parse(outLines[0] ?? '') as {
-      headers: { authorization: string; cookie: string }
-      'set-cookie': string[]
-      path: string
-      status: number
-    }
-    expect(parsedJson.headers.authorization).toBe('[REDACTED]')
-    expect(parsedJson.headers.cookie).toBe('[REDACTED]')
-    expect(parsedJson['set-cookie']).toEqual(['[REDACTED]'])
-    expect(parsedJson.path).toBe('/uploads/shell.php')
-    expect(parsedJson.status).toBe(500)
-
-    const parsedEsc = JSON.parse(outLines[1] ?? '') as { msg: string }
-    const innerEsc = JSON.parse(parsedEsc.msg) as {
-      authorization: string
-      'set-cookie': string[]
-      path: string
-      status: number
-    }
-    expect(innerEsc.authorization).toBe('[REDACTED]')
-    expect(innerEsc['set-cookie']).toEqual(['[REDACTED]'])
-    expect(innerEsc.path).toBe('/uploads/c99.php')
-    expect(innerEsc.status).toBe(500)
-
-    // Idempotency check
-    const secondPass = redactLogClientSide(client.redacted)
-    expect(secondPass.redacted).toBe(client.redacted)
-    expect(secondPass.redactedCount).toBe(0)
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -113,6 +101,7 @@ describe('WhiteboxLogPanel & log-redactor', () => {
       'SYNTH_JSON_SC1',
       'SYNTH_JSON_SC2',
       'SYNTH_ESC_AUTH',
+      'SYNTH_ESC_CK',
       'SYNTH_ESC_SC1',
       'SYNTH_ESC_SC2',
       'admin@example.org',
@@ -120,6 +109,40 @@ describe('WhiteboxLogPanel & log-redactor', () => {
       expect(payload.content).not.toContain(secret)
     }
     expect(payload.content).toContain('[EMAIL].')
+
+    // Verify outbound JSON & escaped JSON remain valid syntax and idempotent.
+    const outLines = payload.content.split('\n')
+    const parsedJson = JSON.parse(outLines[0] ?? '') as {
+      note: string
+      headers: { authorization: string; cookie: string }
+      'set-cookie': string[]
+      path: string
+      status: number
+    }
+    expect(parsedJson.note).toContain('İİİ')
+    expect(parsedJson.headers.authorization).toBe('[REDACTED]')
+    expect(parsedJson.headers.cookie).toBe('[REDACTED]')
+    expect(parsedJson['set-cookie']).toEqual(['[REDACTED]'])
+    expect(parsedJson.path).toBe('/uploads/shell.php')
+    expect(parsedJson.status).toBe(500)
+
+    const parsedEsc = JSON.parse(outLines[1] ?? '') as { note: string; msg: string }
+    expect(parsedEsc.note).toContain('İİİ')
+    const innerParsed = JSON.parse(parsedEsc.msg) as {
+      headers: { authorization: string; cookie: string }
+      'set-cookie': string[]
+      path: string
+      status: number
+    }
+    expect(innerParsed.headers.authorization).toBe('[REDACTED]')
+    expect(innerParsed.headers.cookie).toBe('[REDACTED]')
+    expect(innerParsed['set-cookie']).toEqual(['[REDACTED]'])
+    expect(innerParsed.path).toBe('/uploads/c99.php')
+    expect(innerParsed.status).toBe(500)
+
+    const secondPass = redactLogClientSide(payload.content)
+    expect(secondPass.redacted).toBe(payload.content)
+    expect(secondPass.redactedCount).toBe(0)
   })
 
   it('rejects oversized input (> 5 MB) before running regex redaction and handles non-email linearly', () => {

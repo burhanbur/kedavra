@@ -19,37 +19,57 @@ function isSpaceCode(code: number): boolean {
   return code === 32 || code === 9 || code === 13 || code === 10
 }
 
-function isEmailLocalChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) || // 0-9
-    (code >= 65 && code <= 90) || // A-Z
-    (code >= 97 && code <= 122) || // a-z
-    code === 46 || // .
-    code === 95 || // _
-    code === 37 || // %
-    code === 43 || // +
-    code === 45 // -
-  )
+// Matches an ASCII lowercase header key at exact code-unit offset in s,
+// avoiding whole-line toLowerCase() which shifts indices for Unicode characters like 'İ'.
+function matchAsciiKeyCI(s: string, offset: number, key: string): boolean {
+  if (offset + key.length > s.length) return false
+  for (let i = 0; i < key.length; i++) {
+    let code = s.charCodeAt(offset + i)
+    if (code >= 65 && code <= 90) code += 32
+    if (code !== key.charCodeAt(i)) return false
+  }
+  return true
 }
 
-function isEmailDomainChar(code: number): boolean {
-  return (
-    (code >= 48 && code <= 57) || // 0-9
-    (code >= 65 && code <= 90) || // A-Z
-    (code >= 97 && code <= 122) || // a-z
-    code === 46 || // .
-    code === 45 // -
-  )
-}
-
-function isAsciiLetter(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+// Finds the closing delimiter of a JSON string starting at valStart according to escape level:
+// - plain JSON (escaped=false): closing `"` has an even number of preceding backslashes (bs % 2 === 0).
+// - escaped JSON (escaped=true): closing `\"` has bs % 4 === 1; `\\\"` (bs % 4 === 3) is an escaped quote inside the value.
+function scanJsonStringEnd(
+  line: string,
+  valStart: number,
+  escaped: boolean,
+): { end: number; delimLen: number; found: boolean } {
+  const n = line.length
+  let p = valStart
+  while (p < n) {
+    if (line.charCodeAt(p) === 92) {
+      let bs = 0
+      while (p + bs < n && line.charCodeAt(p + bs) === 92) bs++
+      if (p + bs < n && line.charCodeAt(p + bs) === 34) {
+        if (escaped) {
+          if (bs % 4 === 1) return { end: p + bs - 1, delimLen: 2, found: true }
+          if (bs % 2 === 0) return { end: -1, delimLen: 0, found: false }
+        } else if (bs % 2 === 0) {
+          return { end: p + bs, delimLen: 1, found: true }
+        }
+        p += bs + 1
+        continue
+      }
+      p += bs
+      continue
+    }
+    if (line.charCodeAt(p) === 34) {
+      if (!escaped) return { end: p, delimLen: 1, found: true }
+      return { end: -1, delimLen: 0, found: false }
+    }
+    p++
+  }
+  return { end: -1, delimLen: 0, found: false }
 }
 
 // Single-pass O(N) redactor for Authorization/Proxy-Authorization and Cookie/Set-Cookie
-// in both plain JSON and escaped JSON (\"key\":...) while keeping syntax valid and idempotent.
+// in both plain JSON and escaped JSON (\"key\":...) without lowercasing the entire line.
 function redactJSONHeadersLinear(line: string): { output: string; count: number } {
-  const lower = line.toLowerCase()
   const n = line.length
   let out = ''
   let lastCopied = 0
@@ -59,9 +79,22 @@ function redactJSONHeadersLinear(line: string): { output: string; count: number 
   while (i < n) {
     let escaped = false
     let qLen = 0
-    if (line.charCodeAt(i) === 92 && i + 1 < n && line.charCodeAt(i + 1) === 34) {
-      escaped = true
-      qLen = 2
+    if (line.charCodeAt(i) === 92) {
+      let bs = 0
+      while (i + bs < n && line.charCodeAt(i + bs) === 92) bs++
+      if (i + bs < n && line.charCodeAt(i + bs) === 34) {
+        if (bs % 2 === 1) {
+          i += bs - 1
+          escaped = true
+          qLen = 2
+        } else {
+          i += bs
+          qLen = 1
+        }
+      } else {
+        i += bs
+        continue
+      }
     } else if (line.charCodeAt(i) === 34) {
       qLen = 1
     }
@@ -76,7 +109,7 @@ function redactJSONHeadersLinear(line: string): { output: string; count: number 
     for (const k of SENSITIVE_JSON_HEADERS) {
       if (
         keyStart + k.length + qLen <= n &&
-        lower.slice(keyStart, keyStart + k.length) === k &&
+        matchAsciiKeyCI(line, keyStart, k) &&
         line.slice(keyStart + k.length, keyStart + k.length + qLen) === q
       ) {
         matchedKey = k
@@ -104,36 +137,15 @@ function redactJSONHeadersLinear(line: string): { output: string; count: number 
     // Case 1: JSON string value
     if (pos + qLen <= n && line.slice(pos, pos + qLen) === q) {
       const valStart = pos + qLen
-      let end = -1
-      let p = valStart
-      while (p < n) {
-        if (escaped) {
-          if (line.charCodeAt(p) === 92 && p + 1 < n && line.charCodeAt(p + 1) === 34) {
-            end = p
-            break
-          }
-          p++
-        } else {
-          if (line.charCodeAt(p) === 92 && p + 1 < n) {
-            p += 2
-            continue
-          }
-          if (line.charCodeAt(p) === 34) {
-            end = p
-            break
-          }
-          p++
-        }
-      }
-
-      if (end >= 0) {
-        const val = line.slice(valStart, end)
+      const scanned = scanJsonStringEnd(line, valStart, escaped)
+      if (scanned.found) {
+        const val = line.slice(valStart, scanned.end)
         if (val !== '[REDACTED]') {
           out += line.slice(lastCopied, valStart) + '[REDACTED]' + q
-          lastCopied = end + qLen
+          lastCopied = scanned.end + scanned.delimLen
           count++
         }
-        i = end + qLen
+        i = scanned.end + scanned.delimLen
       } else {
         out += line.slice(lastCopied, valStart) + '[REDACTED]' + q
         lastCopied = n
@@ -143,36 +155,19 @@ function redactJSONHeadersLinear(line: string): { output: string; count: number 
       continue
     }
 
-    // Case 2: JSON array value (e.g. "set-cookie": ["a=1", "b=2"])
+    // Case 2: JSON array value (e.g. "set-cookie": ["a=1", "b=\"2]\""])
     if (line.charCodeAt(pos) === 91) {
       const arrStart = pos + 1
-      let inStr = false
       let end = -1
       let p = arrStart
       while (p < n) {
-        if (inStr) {
-          if (escaped) {
-            if (line.charCodeAt(p) === 92 && p + 1 < n && line.charCodeAt(p + 1) === 34) {
-              inStr = false
-              p += 2
-              continue
-            }
-            p++
-          } else {
-            if (line.charCodeAt(p) === 92 && p + 1 < n) {
-              p += 2
-              continue
-            }
-            if (line.charCodeAt(p) === 34) {
-              inStr = false
-            }
-            p++
-          }
-          continue
-        }
         if (p + qLen <= n && line.slice(p, p + qLen) === q) {
-          inStr = true
-          p += qLen
+          const scanned = scanJsonStringEnd(line, p + qLen, escaped)
+          if (!scanned.found) {
+            end = -1
+            break
+          }
+          p = scanned.end + scanned.delimLen
           continue
         }
         if (line.charCodeAt(p) === 93) {
@@ -205,6 +200,33 @@ function redactJSONHeadersLinear(line: string): { output: string; count: number 
 
   if (count === 0) return { output: line, count: 0 }
   return { output: out + line.slice(lastCopied), count }
+}
+
+function isEmailLocalChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 46 || // .
+    code === 95 || // _
+    code === 37 || // %
+    code === 43 || // +
+    code === 45 // -
+  )
+}
+
+function isEmailDomainChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 46 || // .
+    code === 45 // -
+  )
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
 // Single-pass O(N) email redactor with zero regex backtracking risk.
