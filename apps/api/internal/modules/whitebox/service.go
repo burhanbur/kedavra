@@ -27,6 +27,8 @@ type Service struct {
 	audit           *auditlog.Service
 	cipher          *platformcrypto.Cipher
 	allowedGitHosts []string
+	removeAll       func(string) error
+	scanDir         func(string) ([]SASTFinding, error)
 	now             func() time.Time
 }
 
@@ -36,6 +38,8 @@ func NewService(db *gorm.DB, audit *auditlog.Service, cipher *platformcrypto.Cip
 		audit:           audit,
 		cipher:          cipher,
 		allowedGitHosts: allowedGitHosts,
+		removeAll:       os.RemoveAll,
+		scanDir:         ScanDirectory,
 		now:             func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -204,6 +208,10 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 	if !strings.HasSuffix(strings.ToLower(baseName), ".zip") {
 		return WhiteboxScan{}, apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Hanya file arsip .zip yang diizinkan.", nil)
 	}
+	safeArchiveName := redactSecretValues(baseName)
+	if len(safeArchiveName) > 255 {
+		safeArchiveName = safeArchiveName[:255]
+	}
 
 	f, err := header.Open()
 	if err != nil {
@@ -224,8 +232,19 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 	if err != nil {
 		return WhiteboxScan{}, apperror.Internal(err)
 	}
+	removeAllFn := s.removeAll
+	if removeAllFn == nil {
+		removeAllFn = os.RemoveAll
+	}
+	scanDirFn := s.scanDir
+	if scanDirFn == nil {
+		scanDirFn = ScanDirectory
+	}
+	attemptedPurge := false
 	defer func() {
-		_ = os.RemoveAll(workDir) // ALWAYS purge ephemeral extracted workspace
+		if !attemptedPurge {
+			_ = removeAllFn(workDir) // backup cleanup on early error returns
+		}
 	}()
 
 	stats, extractErr := SafeExtractZip(zipBytes, workDir)
@@ -236,12 +255,28 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 		return WhiteboxScan{}, apperror.Internal(extractErr)
 	}
 
-	findings, scanErr := ScanDirectory(workDir)
-	if scanErr != nil {
-		return WhiteboxScan{}, apperror.Internal(scanErr)
+	findings, scanErr := scanDirFn(workDir)
+
+	// Explicitly purge workspace BEFORE persisting purged_at / workspace_purged.
+	attemptedPurge = true
+	purgeErr := removeAllFn(workDir)
+	workspacePurged := purgeErr == nil
+	now := s.now()
+	var purgedAt *time.Time
+	if workspacePurged {
+		pNow := now
+		purgedAt = &pNow
 	}
 
-	now := s.now()
+	scanStatus := "completed"
+	var errMsg *string
+	if scanErr != nil {
+		scanStatus = "failed"
+		msg := "Pemindaian source code tidak lengkap karena gagal membaca salah satu file."
+		errMsg = &msg
+		findings = nil
+	}
+
 	artifactID, _ := uuid.NewV7()
 	scanID, _ := uuid.NewV7()
 	summaryBytes, _ := json.Marshal(map[string]any{
@@ -250,19 +285,19 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 		"rejected_sensitive": stats.RejectedSensitive,
 		"extracted_bytes":    stats.ExtractedBytes,
 		"findings_count":     len(findings),
-		"workspace_purged":   true,
+		"workspace_purged":   workspacePurged,
 	})
 
 	artifact := WhiteboxArtifact{
 		ID:               artifactID,
 		AssetID:          assetID,
 		InputType:        "source_zip",
-		OriginalName:     baseName,
+		OriginalName:     safeArchiveName,
 		ContentHash:      hashHex,
 		SizeBytes:        int64(len(zipBytes)),
 		IsClientRedacted: false,
 		StorageKey:       nil, // ZIP is never retained on disk after scan.
-		PurgedAt:         &now,
+		PurgedAt:         purgedAt,
 		UploadedBy:       &actorID,
 		CreatedAt:        now,
 	}
@@ -271,9 +306,10 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 		AssetID:       assetID,
 		ArtifactID:    &artifactID,
 		InputType:     "source_zip",
-		Status:        "completed",
+		Status:        scanStatus,
 		FindingsCount: len(findings),
 		SummaryJSON:   json.RawMessage(summaryBytes),
+		ErrorMessage:  errMsg,
 		CreatedBy:     &actorID,
 		CreatedAt:     now,
 		FinishedAt:    &now,
@@ -320,7 +356,7 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 			ResourceID:   &scanID,
 			Metadata: map[string]any{
 				"input_type":     "source_zip",
-				"status":         "completed",
+				"status":         scanStatus,
 				"findings_count": len(findings),
 				"size_bytes":     len(zipBytes),
 			},

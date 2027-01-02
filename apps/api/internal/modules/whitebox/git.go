@@ -3,9 +3,11 @@ package whitebox
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -48,10 +50,18 @@ func ValidateGitRepoURL(rawURL string, allowedHosts []string) (string, error) {
 		return "", ErrInvalidGitURL
 	}
 
+	port := parsed.Port()
+	if port != "" {
+		portNum, pErr := strconv.Atoi(port)
+		if pErr != nil || portNum < 1 || portNum > 65535 {
+			return "", fmt.Errorf("%w: port HTTPS tidak valid", ErrInvalidGitURL)
+		}
+	}
+
 	if len(allowedHosts) > 0 {
 		ok := false
 		for _, h := range allowedHosts {
-			norm := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(h, ".")))
+			norm := strings.Trim(strings.ToLower(strings.TrimSpace(strings.TrimSuffix(h, "."))), "[]")
 			if norm == "" || strings.Contains(norm, "*") {
 				continue
 			}
@@ -74,9 +84,12 @@ func ValidateGitRepoURL(rawURL string, allowedHosts []string) (string, error) {
 	}
 
 	parsed.Scheme = "https"
-	parsed.Host = host
-	if port := parsed.Port(); port != "" && port != "443" {
-		parsed.Host = host + ":" + port
+	if port != "" && port != "443" {
+		parsed.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		parsed.Host = "[" + host + "]"
+	} else {
+		parsed.Host = host
 	}
 	return parsed.String(), nil
 }

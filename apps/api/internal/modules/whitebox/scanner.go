@@ -140,7 +140,7 @@ var staticRules = []staticRule{
 		severity:    "critical",
 		owasp:       "A02:2025",
 		exts:        nil,
-		pattern:     regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
+		pattern:     regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 		title:       "Indikasi AWS Access Key tertanam di source code",
 		summary:     "Terdeteksi pola AWS Access Key (nilai rahasia tidak disimpan).",
 		impact:      "Kredensial cloud bisa disalahgunakan untuk mengambil data atau merusak infrastruktur.",
@@ -152,7 +152,7 @@ var staticRules = []staticRule{
 		severity:    "critical",
 		owasp:       "A02:2025",
 		exts:        nil,
-		pattern:     regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`),
+		pattern:     regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`),
 		title:       "Indikasi token GitHub tertanam di source code",
 		summary:     "Terdeteksi pola Personal Access Token GitHub (nilai token tidak disimpan).",
 		impact:      "Penyerang dapat mengakses repositori privat atau menyisipkan kode berbahaya.",
@@ -172,6 +172,17 @@ var staticRules = []staticRule{
 	},
 }
 
+// redactSecretValues scrubs any substring matching secret scan rules before persisting paths or filenames.
+func redactSecretValues(raw string) string {
+	out := raw
+	for _, rule := range staticRules {
+		if rule.category == "secret_leak" {
+			out = rule.pattern.ReplaceAllString(out, "[REDACTED]")
+		}
+	}
+	return out
+}
+
 func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 	findings := make([]SASTFinding, 0)
 	seen := make(map[string]struct{})
@@ -179,7 +190,7 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 
 	err := filepath.WalkDir(rootDir, func(fullPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return nil
+			return walkErr
 		}
 		if d.IsDir() {
 			if _, skip := skippedZipDirs[strings.ToLower(d.Name())]; skip {
@@ -200,12 +211,16 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 		}
 		ext := strings.ToLower(filepath.Ext(relSlash))
 		data, err := os.ReadFile(fullPath)
-		if err != nil || bytes.IndexByte(data, 0) >= 0 {
-			return nil // skip unreadable or binary files
+		if err != nil {
+			return err
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			return nil // skip binary files
 		}
 
+		safeRel := redactSecretValues(relSlash)
 		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(make([]byte, 4096), 256*1024)
+		scanner.Buffer(make([]byte, 64*1024), MaxSingleFileBytes+1)
 		lineNo := 0
 		for scanner.Scan() {
 			lineNo++
@@ -218,7 +233,7 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 					continue
 				}
 				if rule.pattern.MatchString(line) {
-					key := rule.code + "|" + relSlash
+					key := rule.code + "|" + safeRel
 					if _, dup := seen[key]; dup {
 						continue
 					}
@@ -228,7 +243,7 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 						Category:         rule.category,
 						Severity:         rule.severity,
 						OWASPCategory:    rule.owasp,
-						FilePath:         relSlash,
+						FilePath:         safeRel,
 						LineNumber:       lineNo,
 						Title:            rule.title,
 						SummaryPlain:     rule.summary,
@@ -237,6 +252,9 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 					})
 				}
 			}
+		}
+		if sErr := scanner.Err(); sErr != nil {
+			return sErr
 		}
 		return nil
 	})

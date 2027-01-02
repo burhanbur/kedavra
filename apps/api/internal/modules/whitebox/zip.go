@@ -30,6 +30,12 @@ var (
 		".p12": {},
 		".sql": {},
 	}
+	forbiddenSourceNames = map[string]struct{}{
+		"id_rsa":     {},
+		"id_dsa":     {},
+		"id_ecdsa":   {},
+		"id_ed25519": {},
+	}
 )
 
 type ZipExtractStats struct {
@@ -148,6 +154,13 @@ func classifyZipPath(raw string) (clean string, skip bool, sensitive bool, err e
 		if _, blocked := skippedZipDirs[strings.ToLower(seg)]; blocked {
 			return cleaned, true, false, nil
 		}
+	}
+	base := strings.ToLower(path.Base(cleaned))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return cleaned, true, true, nil
+	}
+	if _, badName := forbiddenSourceNames[base]; badName {
+		return cleaned, true, true, nil
 	}
 	ext := strings.ToLower(path.Ext(cleaned))
 	if _, bad := forbiddenSourceExts[ext]; bad {
