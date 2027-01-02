@@ -44,17 +44,18 @@ type GreyBoxResolver interface {
 
 // Service manages HTTP scan triggers, listing, cancellation, and worker execution.
 type Service struct {
-	repo           *Repository
-	audit          auditRecorder
-	dispatcher     Dispatcher
-	client         HTTPFetcher
-	checks         []ScannerCheck
-	policy         ScanPolicy
-	greybox        GreyBoxResolver
-	logger         *slog.Logger
-	now            func() time.Time
-	isFinalAttempt func(ctx context.Context, err error) bool
-	onCompleted    func(ctx context.Context, scanRunID uuid.UUID) (int, error)
+	repo                 *Repository
+	audit                auditRecorder
+	dispatcher           Dispatcher
+	client               HTTPFetcher
+	checks               []ScannerCheck
+	policy               ScanPolicy
+	greybox              GreyBoxResolver
+	logger               *slog.Logger
+	now                  func() time.Time
+	isFinalAttempt       func(ctx context.Context, err error) bool
+	onCompleted          func(ctx context.Context, scanRunID uuid.UUID) (int, error)
+	alertPermissionCheck func(ctx context.Context, userID uuid.UUID) (bool, error)
 }
 
 func (s *Service) WithGreyBoxResolver(resolver GreyBoxResolver) *Service {
@@ -66,6 +67,13 @@ func (s *Service) WithGreyBoxResolver(resolver GreyBoxResolver) *Service {
 // transitions to completed (never on skipped/reprocessed/failed/cancelled runs).
 func (s *Service) WithOnCompleted(hook func(ctx context.Context, scanRunID uuid.UUID) (int, error)) *Service {
 	s.onCompleted = hook
+	return s
+}
+
+// WithAlertPermissionCheck registers an RBAC checker for notifications.read so
+// dashboard trend queries only return alerting history to authorized callers.
+func (s *Service) WithAlertPermissionCheck(fn func(ctx context.Context, userID uuid.UUID) (bool, error)) *Service {
+	s.alertPermissionCheck = fn
 	return s
 }
 

@@ -36,6 +36,7 @@ import (
 	platformtoken "github.com/bmafazi/kedavra/apps/api/internal/platform/token"
 	sharedvalidation "github.com/bmafazi/kedavra/apps/api/internal/shared/validation"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	redisclient "github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -121,7 +122,11 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	)
 	queueClient := platformqueue.NewClient(cfg.Redis)
 	scanHandler := scan.NewHandler(
-		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger).WithGreyBoxResolver(greyboxService),
+		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger).
+			WithGreyBoxResolver(greyboxService).
+			WithAlertPermissionCheck(func(checkCtx context.Context, userID uuid.UUID) (bool, error) {
+				return rbacRepository.HasPermission(checkCtx, userID.String(), "notifications.read")
+			}),
 		validator,
 	)
 	aiClient, err := platformai.NewOllamaClient(platformai.Config{

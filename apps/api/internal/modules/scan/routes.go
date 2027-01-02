@@ -22,6 +22,7 @@ func RegisterRoutes(api fiber.Router, handler *Handler, authenticate fiber.Handl
 
 	dashboard := api.Group("/dashboard", authenticate)
 	dashboard.Get("/summary", require("assets.read"), require("findings.read"), handler.GetDashboardSummary)
+	dashboard.Get("/trends", require("assets.read"), require("findings.read"), handler.GetDashboardTrends)
 
 	scans := api.Group("/scans", authenticate)
 	scans.Get("/:id", require("scans.read"), handler.Get)

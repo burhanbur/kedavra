@@ -5,6 +5,7 @@ import { AppShell } from '@/components/layout/app-shell'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { HealthScoreBadge, VerificationBadge } from '@/features/assets'
+import { DashboardTrendsSection } from '@/features/dashboard/components/dashboard-trends-section'
 import { useDashboardSummary } from '@/features/dashboard/hooks/use-dashboard'
 
 export function DashboardPage() {
@@ -116,6 +117,8 @@ export function DashboardPage() {
             </CardContent>
           </Card>
         </div>
+
+        <DashboardTrendsSection />
 
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">

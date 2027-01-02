@@ -1304,6 +1304,33 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/dashboard/trends:
+    get:
+      tags: [Dashboard]
+      summary: Tren skor kesehatan, distribusi temuan, aplikasi paling berisiko, dan riwayat alert terbaru
+      security:
+        - bearerAuth: []
+      parameters:
+        - { in: query, name: days, schema: { type: integer, enum: [7, 14, 30, 90], default: 30 } }
+        - { in: query, name: environment, schema: { type: string, enum: [production, staging, development, lab] } }
+        - { in: query, name: app_stack, schema: { type: string, enum: [laravel, go_fiber, react, wordpress, ojs, codeigniter3, express, other] } }
+        - { in: query, name: asset_id, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Tren keamanan dashboard berhasil diambil. Riwayat alert hanya dikembalikan bila pengguna memiliki permission notifications.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DashboardTrendsEnvelope" }
+        "400":
+          description: Parameter filter tren tidak valid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: Membutuhkan permission assets.read dan findings.read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
   /api/v1/findings/{id}/ai-analyses:
     get:
@@ -2991,6 +3018,81 @@ components:
           properties:
             data: { $ref: "#/components/schemas/DashboardSummaryData" }
             meta: { $ref: "#/components/schemas/PaginationMeta" }
+    DashboardTrendsData:
+      type: object
+      required: [days, environment, app_stack, alerts_accessible, health_trend, findings_by_severity, findings_by_category, riskiest_assets, recent_alerts]
+      properties:
+        days: { type: integer, enum: [7, 14, 30, 90] }
+        environment: { type: string }
+        app_stack: { type: string }
+        alerts_accessible: { type: boolean }
+        health_trend:
+          type: array
+          items:
+            type: object
+            required: [date, avg_health_score, completed_scans, critical_count, high_count, medium_count]
+            properties:
+              date: { type: string }
+              avg_health_score: { type: integer, minimum: 0, maximum: 100 }
+              completed_scans: { type: integer, minimum: 0 }
+              critical_count: { type: integer, minimum: 0 }
+              high_count: { type: integer, minimum: 0 }
+              medium_count: { type: integer, minimum: 0 }
+        findings_by_severity:
+          type: array
+          items:
+            type: object
+            required: [key, count]
+            properties:
+              key: { type: string }
+              count: { type: integer, minimum: 0 }
+        findings_by_category:
+          type: array
+          items:
+            type: object
+            required: [key, count]
+            properties:
+              key: { type: string }
+              count: { type: integer, minimum: 0 }
+        riskiest_assets:
+          type: array
+          items:
+            type: object
+            required: [id, name, hostname, environment, app_stack, open_critical_count, open_high_count, open_total_count]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              hostname: { type: string }
+              environment: { type: string }
+              app_stack: { type: string }
+              health_score: { type: integer, minimum: 0, maximum: 100, nullable: true }
+              last_scan_at: { type: string, format: date-time, nullable: true }
+              open_critical_count: { type: integer, minimum: 0 }
+              open_high_count: { type: integer, minimum: 0 }
+              open_total_count: { type: integer, minimum: 0 }
+        recent_alerts:
+          type: array
+          items:
+            type: object
+            required: [id, channel_name, channel_type, asset_id, asset_name, scan_run_id, status, attempt_count, created_at]
+            properties:
+              id: { type: string, format: uuid }
+              channel_name: { type: string }
+              channel_type: { type: string, enum: [telegram, email, webhook] }
+              asset_id: { type: string, format: uuid }
+              asset_name: { type: string }
+              scan_run_id: { type: string, format: uuid }
+              status: { type: string, enum: [pending, sent, failed] }
+              attempt_count: { type: integer, minimum: 0 }
+              last_error: { type: string, nullable: true }
+              sent_at: { type: string, format: date-time, nullable: true }
+              created_at: { type: string, format: date-time }
+    DashboardTrendsEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/DashboardTrendsData" }
     RequestAIAnalysisInput:
       type: object
       properties:
