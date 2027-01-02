@@ -8,6 +8,17 @@ export interface LogRedactionResult {
 
 const textEncoder = new TextEncoder()
 
+const SENSITIVE_JSON_HEADERS = [
+  'proxy-authorization',
+  'authorization',
+  'set-cookie',
+  'cookie',
+] as const
+
+function isSpaceCode(code: number): boolean {
+  return code === 32 || code === 9 || code === 13 || code === 10
+}
+
 function isEmailLocalChar(code: number): boolean {
   return (
     (code >= 48 && code <= 57) || // 0-9
@@ -35,7 +46,170 @@ function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
+// Single-pass O(N) redactor for Authorization/Proxy-Authorization and Cookie/Set-Cookie
+// in both plain JSON and escaped JSON (\"key\":...) while keeping syntax valid and idempotent.
+function redactJSONHeadersLinear(line: string): { output: string; count: number } {
+  const lower = line.toLowerCase()
+  const n = line.length
+  let out = ''
+  let lastCopied = 0
+  let i = 0
+  let count = 0
+
+  while (i < n) {
+    let escaped = false
+    let qLen = 0
+    if (line.charCodeAt(i) === 92 && i + 1 < n && line.charCodeAt(i + 1) === 34) {
+      escaped = true
+      qLen = 2
+    } else if (line.charCodeAt(i) === 34) {
+      qLen = 1
+    }
+    if (qLen === 0) {
+      i++
+      continue
+    }
+
+    const q = escaped ? '\\"' : '"'
+    const keyStart = i + qLen
+    let matchedKey = ''
+    for (const k of SENSITIVE_JSON_HEADERS) {
+      if (
+        keyStart + k.length + qLen <= n &&
+        lower.slice(keyStart, keyStart + k.length) === k &&
+        line.slice(keyStart + k.length, keyStart + k.length + qLen) === q
+      ) {
+        matchedKey = k
+        break
+      }
+    }
+    if (!matchedKey) {
+      i += qLen
+      continue
+    }
+
+    let pos = keyStart + matchedKey.length + qLen
+    while (pos < n && isSpaceCode(line.charCodeAt(pos))) pos++
+    if (pos >= n || line.charCodeAt(pos) !== 58) {
+      i += qLen
+      continue
+    }
+    pos++
+    while (pos < n && isSpaceCode(line.charCodeAt(pos))) pos++
+    if (pos >= n) {
+      i += qLen
+      continue
+    }
+
+    // Case 1: JSON string value
+    if (pos + qLen <= n && line.slice(pos, pos + qLen) === q) {
+      const valStart = pos + qLen
+      let end = -1
+      let p = valStart
+      while (p < n) {
+        if (escaped) {
+          if (line.charCodeAt(p) === 92 && p + 1 < n && line.charCodeAt(p + 1) === 34) {
+            end = p
+            break
+          }
+          p++
+        } else {
+          if (line.charCodeAt(p) === 92 && p + 1 < n) {
+            p += 2
+            continue
+          }
+          if (line.charCodeAt(p) === 34) {
+            end = p
+            break
+          }
+          p++
+        }
+      }
+
+      if (end >= 0) {
+        const val = line.slice(valStart, end)
+        if (val !== '[REDACTED]') {
+          out += line.slice(lastCopied, valStart) + '[REDACTED]' + q
+          lastCopied = end + qLen
+          count++
+        }
+        i = end + qLen
+      } else {
+        out += line.slice(lastCopied, valStart) + '[REDACTED]' + q
+        lastCopied = n
+        count++
+        i = n
+      }
+      continue
+    }
+
+    // Case 2: JSON array value (e.g. "set-cookie": ["a=1", "b=2"])
+    if (line.charCodeAt(pos) === 91) {
+      const arrStart = pos + 1
+      let inStr = false
+      let end = -1
+      let p = arrStart
+      while (p < n) {
+        if (inStr) {
+          if (escaped) {
+            if (line.charCodeAt(p) === 92 && p + 1 < n && line.charCodeAt(p + 1) === 34) {
+              inStr = false
+              p += 2
+              continue
+            }
+            p++
+          } else {
+            if (line.charCodeAt(p) === 92 && p + 1 < n) {
+              p += 2
+              continue
+            }
+            if (line.charCodeAt(p) === 34) {
+              inStr = false
+            }
+            p++
+          }
+          continue
+        }
+        if (p + qLen <= n && line.slice(p, p + qLen) === q) {
+          inStr = true
+          p += qLen
+          continue
+        }
+        if (line.charCodeAt(p) === 93) {
+          end = p
+          break
+        }
+        p++
+      }
+
+      const alreadyRedacted = `${q}[REDACTED]${q}`
+      if (end >= 0) {
+        const inner = line.slice(arrStart, end).trim()
+        if (inner !== alreadyRedacted) {
+          out += line.slice(lastCopied, arrStart) + alreadyRedacted + ']'
+          lastCopied = end + 1
+          count++
+        }
+        i = end + 1
+      } else {
+        out += line.slice(lastCopied, arrStart) + alreadyRedacted + ']'
+        lastCopied = n
+        count++
+        i = n
+      }
+      continue
+    }
+
+    i += qLen
+  }
+
+  if (count === 0) return { output: line, count: 0 }
+  return { output: out + line.slice(lastCopied), count }
+}
+
 // Single-pass O(N) email redactor with zero regex backtracking risk.
+// Strips trailing sentence punctuation (e.g. "admin@example.org.") and leading dots
+// before validating domain/TLD so prose punctuation stays intact.
 function redactEmailsLinear(input: string): { output: string; count: number } {
   let out = ''
   let lastEmitted = 0
@@ -50,21 +224,31 @@ function redactEmailsLinear(input: string): { output: string; count: number } {
     while (localStart > lastEmitted && isEmailLocalChar(input.charCodeAt(localStart - 1))) {
       localStart--
     }
+    while (localStart < at && input.charCodeAt(localStart) === 46) {
+      localStart++
+    }
 
     let domainEnd = at + 1
+    while (domainEnd < input.length && isEmailDomainChar(input.charCodeAt(domainEnd))) {
+      domainEnd++
+    }
+    const rawDomainEnd = domainEnd
+    // Exclude trailing sentence periods from the matched email domain.
+    while (domainEnd > at + 1 && input.charCodeAt(domainEnd - 1) === 46) {
+      domainEnd--
+    }
+
     let lastDot = -1
     let hasDoubleDot = false
     let prevDot = false
-    while (domainEnd < input.length && isEmailDomainChar(input.charCodeAt(domainEnd))) {
-      const ch = input.charCodeAt(domainEnd)
-      if (ch === 46) {
+    for (let idx = at + 1; idx < domainEnd; idx++) {
+      if (input.charCodeAt(idx) === 46) {
         if (prevDot) hasDoubleDot = true
-        lastDot = domainEnd
+        lastDot = idx
         prevDot = true
       } else {
         prevDot = false
       }
-      domainEnd++
     }
 
     const localLen = at - localStart
@@ -84,7 +268,7 @@ function redactEmailsLinear(input: string): { output: string; count: number } {
     if (localLen > 0 && domainLen > 0 && validTld) {
       out += input.slice(lastEmitted, localStart) + '[EMAIL]'
       lastEmitted = domainEnd
-      searchFrom = domainEnd
+      searchFrom = rawDomainEnd > domainEnd ? rawDomainEnd : domainEnd
       count++
     } else {
       searchFrom = at + 1
@@ -100,48 +284,35 @@ export function redactLogClientSide(raw: string): LogRedactionResult {
     return { redacted: '', redactedCount: 0, tooLarge: true }
   }
 
-  let redactedCount = 0
-  let out = raw.replace(/\r\n/g, '\n')
+  const jsonRes = redactJSONHeadersLinear(raw.replace(/\r\n/g, '\n'))
+  let out = jsonRes.output
+  let redactedCount = jsonRes.count
 
-  // JSON / escaped-JSON header redaction runs first so trailing fields remain intact.
-  const jsonValueRules: RegExp[] = [
-    /(\\?"(?:proxy-)?authorization\\?"\s*:\s*\\?")([^"\\]*)(\\?")/gi,
-    /(\\?"(?:set-)?cookie\\?"\s*:\s*\\?")([^"\\]*)(\\?")/gi,
+  const kvRules: Array<[RegExp, string]> = [
+    [/((?:proxy-)?authorization\s*[:=]\s*)((?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+)/gi, ''],
+    [/((?:set-)?cookie\s*[:=]\s*)([^\n]+)/gi, ''],
+    [/([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)([^&\s"'#]+)/gi, ''],
+    [/\b(mysql|postgres|postgresql|redis|mongodb|amqp):\/\/([^\s'"`]+)/gi, '://'],
+    [/\b(https?):\/\/([^\s/'"`?#@]+)@/gi, '://'],
   ]
-  for (const re of jsonValueRules) {
-    out = out.replace(re, (full, p1: string, val: string, p3: string) => {
-      if (val.trim() === '[REDACTED]') return full
+
+  for (const [re, mid] of kvRules) {
+    out = out.replace(re, (full, p1: string, p2: string) => {
+      const trimmed = p2.trim().replace(/"+$/, '')
+      if (trimmed === '[REDACTED]') return full
       redactedCount++
-      return `${p1}[REDACTED]${p3}`
+      if (mid === '://') {
+        const suffix = full.endsWith('@') ? '@' : ''
+        return `${p1}://[REDACTED]${suffix}`
+      }
+      return `${p1}[REDACTED]`
     })
   }
 
-  out = out.replace(
-    /(\\?"(?:set-)?cookie\\?"\s*:\s*\[)[^\]]*(\])/gi,
-    (full, p1: string, p2: string) => {
-      if (full.includes('["[REDACTED]"]')) return full
+  for (const re of [/AKIA[0-9A-Z]{16}/g, /gh[pousr]_[A-Za-z0-9]{20,}/g]) {
+    out = out.replace(re, () => {
       redactedCount++
-      return `${p1}"[REDACTED]"${p2}`
-    },
-  )
-
-  const rules: Array<[RegExp, string]> = [
-    [/((?:proxy-)?authorization\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+/gi, '$1[REDACTED]'],
-    [/((?:set-)?cookie\s*[:=]\s*)[^\n]+/gi, '$1[REDACTED]'],
-    [/([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)[^&\s"'#]+/gi, '$1[REDACTED]'],
-    [/\b(mysql|postgres|postgresql|redis|mongodb|amqp):\/\/[^\s'"`]+/gi, '$1://[REDACTED]'],
-    [/\b(https?):\/\/[^\s/'"`?#@]+@/gi, '$1://[REDACTED]@'],
-    [/AKIA[0-9A-Z]{16}/g, '[REDACTED]'],
-    [/gh[pousr]_[A-Za-z0-9]{20,}/g, '[REDACTED]'],
-  ]
-
-  for (const [re, rep] of rules) {
-    out = out.replace(re, (...args: unknown[]) => {
-      redactedCount++
-      const full = typeof args[0] === 'string' ? args[0] : ''
-      const g1 = typeof args[1] === 'string' ? args[1] : ''
-      if (rep.startsWith('$1')) return `${g1}${rep.slice(2)}`
-      return rep || full
+      return '[REDACTED]'
     })
   }
 

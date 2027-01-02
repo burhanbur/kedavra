@@ -17,23 +17,23 @@ beforeEach(() => {
 })
 
 describe('WhiteboxLogPanel & log-redactor', () => {
-  it('redacts plain/JSON headers, cookies, HTTP credentials, and emails client-side before sending', async () => {
+  it('redacts plain/JSON/escaped-JSON headers, cookies, HTTP credentials, and emails with trailing punctuation in outbound payload', async () => {
     analyzeSpy.mockResolvedValue({
       scan_id: 'l1',
       status: 'completed',
-      input_type: 'access_log',
+      input_type: 'app_log',
       workspace_purged: true,
       error_message: null,
       persisted_count: 1,
       analysis: {
-        total_lines: 1,
+        total_lines: 3,
         unique_ips: 1,
         status_404_count: 0,
-        status_500_count: 0,
+        status_500_count: 1,
         suspicious_hits: 1,
         top_ips: [{ key: '10.0.0.1', count: 1 }],
         top_paths: [{ key: '/uploads/shell.php', count: 1 }],
-        redacted_count: 2,
+        redacted_count: 0,
         anomalies: [
           {
             rule_code: 'log_webshell_probe',
@@ -49,23 +49,47 @@ describe('WhiteboxLogPanel & log-redactor', () => {
       },
     })
 
-    const raw = [
-      '10.0.0.1 - admin@example.org "GET https://u:SYNTH_HTTP_PWD@app.test/uploads/shell.php?token=SYNTH_TOK HTTP/1.1" 200 "Authorization: Bearer SYNTH_BEARER" "Cookie: sid=SYNTH_COOKIE"',
-      '{"authorization":"Basic SYNTH_JSON_AUTH","set-cookie":["s=SYNTH_JSON_SC1"],"path":"/ok"}',
-    ].join('\n')
+    const jsonLine =
+      '{"headers":{"authorization":"Bearer \\"SYNTH_JSON_AUTH\\"","cookie":"a=1; b=\\"SYNTH_JSON_CK\\""},"set-cookie":["s=SYNTH_JSON_SC1","t=SYNTH_JSON_SC2]"],"path":"/uploads/shell.php","status":500}'
+    const escapedLine =
+      '{"msg":"{\\"authorization\\":\\"Bearer SYNTH_ESC_AUTH\\",\\"set-cookie\\":[\\"s=SYNTH_ESC_SC1\\",\\"t=SYNTH_ESC_SC2\\"],\\"path\\":\\"/uploads/c99.php\\",\\"status\\":500}"}'
+    const textLine =
+      '10.0.0.1 - Failed login for admin@example.org. "GET https://u:SYNTH_HTTP_PWD@app.test/uploads/shell.php?token=SYNTH_TOK HTTP/1.1" 200 "Authorization: Bearer SYNTH_BEARER" "Cookie: sid=SYNTH_COOKIE"'
+
+    const raw = [jsonLine, escapedLine, textLine].join('\n')
     const client = redactLogClientSide(raw)
     expect(client.tooLarge).toBe(false)
-    for (const secret of [
-      'SYNTH_TOK',
-      'SYNTH_BEARER',
-      'SYNTH_COOKIE',
-      'SYNTH_HTTP_PWD',
-      'SYNTH_JSON_AUTH',
-      'SYNTH_JSON_SC1',
-      'admin@example.org',
-    ]) {
-      expect(client.redacted).not.toContain(secret)
+
+    // Verify JSON & escaped JSON remain valid syntax and idempotent after redaction.
+    const outLines = client.redacted.split('\n')
+    const parsedJson = JSON.parse(outLines[0] ?? '') as {
+      headers: { authorization: string; cookie: string }
+      'set-cookie': string[]
+      path: string
+      status: number
     }
+    expect(parsedJson.headers.authorization).toBe('[REDACTED]')
+    expect(parsedJson.headers.cookie).toBe('[REDACTED]')
+    expect(parsedJson['set-cookie']).toEqual(['[REDACTED]'])
+    expect(parsedJson.path).toBe('/uploads/shell.php')
+    expect(parsedJson.status).toBe(500)
+
+    const parsedEsc = JSON.parse(outLines[1] ?? '') as { msg: string }
+    const innerEsc = JSON.parse(parsedEsc.msg) as {
+      authorization: string
+      'set-cookie': string[]
+      path: string
+      status: number
+    }
+    expect(innerEsc.authorization).toBe('[REDACTED]')
+    expect(innerEsc['set-cookie']).toEqual(['[REDACTED]'])
+    expect(innerEsc.path).toBe('/uploads/c99.php')
+    expect(innerEsc.status).toBe(500)
+
+    // Idempotency check
+    const secondPass = redactLogClientSide(client.redacted)
+    expect(secondPass.redacted).toBe(client.redacted)
+    expect(secondPass.redactedCount).toBe(0)
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -79,10 +103,23 @@ describe('WhiteboxLogPanel & log-redactor', () => {
 
     expect(await screen.findByText(/Indikasi akses\/probe webshell pada log/i)).toBeInTheDocument()
     const payload = analyzeSpy.mock.calls[0]?.[1] as { content: string }
-    expect(payload.content).not.toContain('SYNTH_TOK')
-    expect(payload.content).not.toContain('SYNTH_JSON_AUTH')
-    expect(payload.content).not.toContain('SYNTH_JSON_SC1')
-    expect(payload.content).not.toContain('SYNTH_HTTP_PWD')
+    for (const secret of [
+      'SYNTH_TOK',
+      'SYNTH_BEARER',
+      'SYNTH_COOKIE',
+      'SYNTH_HTTP_PWD',
+      'SYNTH_JSON_AUTH',
+      'SYNTH_JSON_CK',
+      'SYNTH_JSON_SC1',
+      'SYNTH_JSON_SC2',
+      'SYNTH_ESC_AUTH',
+      'SYNTH_ESC_SC1',
+      'SYNTH_ESC_SC2',
+      'admin@example.org',
+    ]) {
+      expect(payload.content).not.toContain(secret)
+    }
+    expect(payload.content).toContain('[EMAIL].')
   })
 
   it('rejects oversized input (> 5 MB) before running regex redaction and handles non-email linearly', () => {
@@ -95,6 +132,10 @@ describe('WhiteboxLogPanel & log-redactor', () => {
     const emailRes = redactLogClientSide(pathological)
     expect(emailRes.tooLarge).toBe(false)
     expect(emailRes.redactedCount).toBe(0)
+
+    const trailingDot = redactLogClientSide('Hubungi user@example.org. Atau ops@company.co.id.')
+    expect(trailingDot.redacted).toBe('Hubungi [EMAIL]. Atau [EMAIL].')
+    expect(trailingDot.redactedCount).toBe(2)
   })
 
   it('renders failed scan result as error and never as a clean scan', async () => {

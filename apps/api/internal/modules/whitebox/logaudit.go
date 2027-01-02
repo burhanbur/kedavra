@@ -28,17 +28,12 @@ const (
 )
 
 var (
-	// JSON / escaped-JSON header redaction (must run before plain key:value rules so trailing JSON fields stay intact)
-	logJSONAuthRe      = regexp.MustCompile(`(?i)(\\?"(?:proxy-)?authorization\\?"\s*:\s*\\?")([^"\\]*)(\\?")`)
-	logJSONCookieArrRe = regexp.MustCompile(`(?i)(\\?"(?:set-)?cookie\\?"\s*:\s*\[)[^\]]*(\])`)
-	logJSONCookieRe    = regexp.MustCompile(`(?i)(\\?"(?:set-)?cookie\\?"\s*:\s*\\?")([^"\\]*)(\\?")`)
-
-	// Plain text header / key-value redaction
-	logAuthKVRe      = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+`)
-	logCookieRe      = regexp.MustCompile(`(?i)((?:set-)?cookie\s*[:=]\s*)[^\r\n]+`)
-	logQuerySecretRe = regexp.MustCompile(`(?i)([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)[^&\s"'#]+`)
-	logCredURLRe     = regexp.MustCompile(`(?i)\b(mysql|postgres|postgresql|redis|mongodb|amqp)://[^\s'"` + "`" + `]+`)
-	logHTTPCredURLRe = regexp.MustCompile(`(?i)\b(https?)://[^\s/'"` + "`" + `?#@]+@`)
+	// Plain text header / key-value redaction (JSON headers are handled by redactJSONHeadersLinear first)
+	logAuthKVRe      = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=]\s*)((?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+)`)
+	logCookieRe      = regexp.MustCompile(`(?i)((?:set-)?cookie\s*[:=]\s*)([^\r\n]+)`)
+	logQuerySecretRe = regexp.MustCompile(`(?i)([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)([^&\s"'#]+)`)
+	logCredURLRe     = regexp.MustCompile(`(?i)\b(mysql|postgres|postgresql|redis|mongodb|amqp)://([^\s'"` + "`" + `]+)`)
+	logHTTPCredURLRe = regexp.MustCompile(`(?i)\b(https?)://([^\s/'"` + "`" + `?#@]+)@`)
 	logEmailRe       = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 
 	// Access / app log extraction helpers
@@ -58,6 +53,13 @@ var (
 	appAuthFailRe = regexp.MustCompile(`(?i)(failed\s+login|login\s+failed|authentication\s+failed|auth\s+failed|invalid\s+credentials|wrong\s+password|incorrect\s+password|unauthorized\s+access)`)
 	spamBotRe     = regexp.MustCompile(`(?i)(/xmlrpc\.php|/wp-json/wp/v2/users|sqlmap|nikto|acunetix|masscan|\b(?:slot|gacor|judol|togel|maxwin)\b)`)
 	appErrRe      = regexp.MustCompile(`(?i)(pdoexception|sqlstate\[|fatal error|uncaught exception|stack trace:|call to undefined)`)
+
+	sensitiveJSONHeaderKeys = []string{
+		"proxy-authorization",
+		"authorization",
+		"set-cookie",
+		"cookie",
+	}
 )
 
 type LogAuditRequest struct {
@@ -115,56 +117,222 @@ func emptyLogAnalysisResult() LogAnalysisResult {
 	}
 }
 
-// RedactLogLine removes Authorization headers (plain and JSON), cookies/set-cookies
-// (plain and JSON string/array), sensitive query params, emails, DB and HTTP(S)
-// credential URLs, and AWS/GitHub secret patterns from a single log line.
-func RedactLogLine(line string) (string, int) {
-	count := 0
-	out := line
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
 
-	replaceJSON := func(re *regexp.Regexp) {
+// redactJSONHeadersLinear redacts Authorization/Proxy-Authorization and Cookie/Set-Cookie
+// in regular JSON and escaped JSON (\"key\":...) while preserving valid syntax and idempotency.
+func redactJSONHeadersLinear(line string) (string, int) {
+	lower := strings.ToLower(line)
+	var b strings.Builder
+	b.Grow(len(line))
+	n := len(line)
+	i := 0
+	count := 0
+	mutated := false
+
+	for i < n {
+		// Detect opening quote: `\"` (escaped JSON) or `"` (plain JSON)
+		escaped := false
+		qLen := 0
+		if line[i] == '\\' && i+1 < n && line[i+1] == '"' {
+			escaped = true
+			qLen = 2
+		} else if line[i] == '"' {
+			qLen = 1
+		}
+		if qLen == 0 {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+
+		q := line[i : i+qLen]
+		keyStart := i + qLen
+		matchedKey := ""
+		for _, k := range sensitiveJSONHeaderKeys {
+			if keyStart+len(k)+qLen <= n &&
+				lower[keyStart:keyStart+len(k)] == k &&
+				line[keyStart+len(k):keyStart+len(k)+qLen] == q {
+				matchedKey = k
+				break
+			}
+		}
+		if matchedKey == "" {
+			b.WriteString(q)
+			i += qLen
+			continue
+		}
+
+		pos := keyStart + len(matchedKey) + qLen
+		for pos < n && isSpaceByte(line[pos]) {
+			pos++
+		}
+		if pos >= n || line[pos] != ':' {
+			b.WriteString(q)
+			i += qLen
+			continue
+		}
+		pos++
+		for pos < n && isSpaceByte(line[pos]) {
+			pos++
+		}
+		if pos >= n {
+			b.WriteString(q)
+			i += qLen
+			continue
+		}
+
+		// Case 1: JSON string value
+		if pos+qLen <= n && line[pos:pos+qLen] == q {
+			valStart := pos + qLen
+			end := -1
+			p := valStart
+			for p < n {
+				if escaped {
+					if line[p] == '\\' && p+1 < n && line[p+1] == '"' {
+						end = p
+						break
+					}
+					p++
+				} else {
+					if line[p] == '\\' && p+1 < n {
+						p += 2
+						continue
+					}
+					if line[p] == '"' {
+						end = p
+						break
+					}
+					p++
+				}
+			}
+			b.WriteString(line[i:valStart])
+			if end >= 0 {
+				val := line[valStart:end]
+				if val == "[REDACTED]" {
+					b.WriteString(val)
+				} else {
+					b.WriteString("[REDACTED]")
+					count++
+					mutated = true
+				}
+				b.WriteString(q)
+				i = end + qLen
+			} else {
+				// Truncated string: redact remaining text to prevent leak.
+				b.WriteString("[REDACTED]")
+				b.WriteString(q)
+				count++
+				mutated = true
+				i = n
+			}
+			continue
+		}
+
+		// Case 2: JSON array value (e.g. "set-cookie": ["a=1", "b=2"])
+		if line[pos] == '[' {
+			arrStart := pos + 1
+			inStr := false
+			end := -1
+			p := arrStart
+			for p < n {
+				if inStr {
+					if escaped {
+						if line[p] == '\\' && p+1 < n && line[p+1] == '"' {
+							inStr = false
+							p += 2
+							continue
+						}
+						p++
+					} else {
+						if line[p] == '\\' && p+1 < n {
+							p += 2
+							continue
+						}
+						if line[p] == '"' {
+							inStr = false
+						}
+						p++
+					}
+					continue
+				}
+				if p+qLen <= n && line[p:p+qLen] == q {
+					inStr = true
+					p += qLen
+					continue
+				}
+				if line[p] == ']' {
+					end = p
+					break
+				}
+				p++
+			}
+			b.WriteString(line[i:arrStart])
+			if end >= 0 {
+				inner := strings.TrimSpace(line[arrStart:end])
+				alreadyRedacted := q + "[REDACTED]" + q
+				if inner == alreadyRedacted {
+					b.WriteString(line[arrStart:end])
+				} else {
+					b.WriteString(alreadyRedacted)
+					count++
+					mutated = true
+				}
+				b.WriteByte(']')
+				i = end + 1
+			} else {
+				// Truncated array: redact remaining text safely.
+				b.WriteString(q + "[REDACTED]" + q + "]")
+				count++
+				mutated = true
+				i = n
+			}
+			continue
+		}
+
+		b.WriteString(q)
+		i += qLen
+	}
+
+	if !mutated {
+		return line, 0
+	}
+	return b.String(), count
+}
+
+// RedactLogLine removes Authorization headers (plain and JSON/escaped-JSON), cookies/set-cookies
+// (plain and JSON/escaped-JSON string/array), sensitive query params, emails, DB and HTTP(S)
+// credential URLs, and AWS/GitHub secret patterns from a single log line. Idempotent.
+func RedactLogLine(line string) (string, int) {
+	out, count := redactJSONHeadersLinear(line)
+
+	replaceIfNotRedacted := func(re *regexp.Regexp, suffix string) {
 		out = re.ReplaceAllStringFunc(out, func(m string) string {
 			sub := re.FindStringSubmatch(m)
-			if len(sub) != 4 {
+			if len(sub) != 3 {
 				return m
 			}
-			if strings.TrimSpace(sub[2]) == "[REDACTED]" {
+			val := strings.TrimRight(strings.TrimSpace(sub[2]), `"`)
+			if val == "[REDACTED]" {
 				return m
 			}
 			count++
-			return sub[1] + "[REDACTED]" + sub[3]
+			return sub[1] + "[REDACTED]" + suffix
 		})
 	}
-	replaceJSON(logJSONAuthRe)
-	out = logJSONCookieArrRe.ReplaceAllStringFunc(out, func(m string) string {
-		sub := logJSONCookieArrRe.FindStringSubmatch(m)
-		if len(sub) != 3 {
-			return m
-		}
-		if strings.Contains(m, `["[REDACTED]"]`) {
-			return m
-		}
-		count++
-		return sub[1] + `"[REDACTED]"` + sub[2]
-	})
-	replaceJSON(logJSONCookieRe)
 
-	for _, re := range []struct {
-		r   *regexp.Regexp
-		rep string
-	}{
-		{logAuthKVRe, "${1}[REDACTED]"},
-		{logCookieRe, "${1}[REDACTED]"},
-		{logQuerySecretRe, "${1}[REDACTED]"},
-		{logCredURLRe, "${1}://[REDACTED]"},
-		{logHTTPCredURLRe, "${1}://[REDACTED]@"},
-		{logEmailRe, "[EMAIL]"},
-	} {
-		next := re.r.ReplaceAllString(out, re.rep)
-		if next != out {
-			count++
-			out = next
-		}
+	replaceIfNotRedacted(logAuthKVRe, "")
+	replaceIfNotRedacted(logCookieRe, "")
+	replaceIfNotRedacted(logQuerySecretRe, "")
+	replaceIfNotRedacted(logCredURLRe, "")
+	replaceIfNotRedacted(logHTTPCredURLRe, "@")
+
+	next := logEmailRe.ReplaceAllString(out, "[EMAIL]")
+	if next != out {
+		count++
+		out = next
 	}
 	redacted := redactSecretValues(out)
 	if redacted != out {
