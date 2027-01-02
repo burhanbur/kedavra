@@ -22,6 +22,7 @@ func validConfig() Config {
 		Queue:     QueueConfig{Concurrency: 5},
 		Scanner:   ScannerConfig{Timeout: 10 * time.Second, MaxBodyBytes: 2 * 1024 * 1024, MaxRedirects: 5},
 		AI:        AIConfig{Enabled: false, BaseURL: "http://127.0.0.1:11434", Model: "qwen4:35b", Timeout: 90 * time.Second, Concurrency: 1},
+		Nuclei:    NucleiConfig{Enabled: false, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: "/opt/kedavra/nuclei-templates", RateLimit: 5, Timeout: 90 * time.Second},
 	}
 }
 

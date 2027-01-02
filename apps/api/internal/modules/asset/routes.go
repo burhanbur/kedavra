@@ -11,4 +11,6 @@ func RegisterRoutes(api fiber.Router, handler *Handler, authenticate fiber.Handl
 	assets.Post("/", require("assets.create"), handler.Create)
 	assets.Patch("/:id", require("assets.update"), handler.Update)
 	assets.Delete("/:id", require("assets.delete"), handler.Delete)
+	assets.Post("/:id/approve-active-scan", require("assets.update"), handler.ApproveActiveScan)
+	assets.Post("/:id/revoke-active-scan", require("assets.update"), handler.RevokeActiveScan)
 }

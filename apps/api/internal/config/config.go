@@ -29,6 +29,7 @@ type Config struct {
 	Scanner   ScannerConfig
 	AI        AIConfig
 	Crypto    CryptoConfig
+	Nuclei    NucleiConfig
 }
 
 type AppConfig struct {
@@ -135,6 +136,15 @@ type CryptoConfig struct {
 	MasterKey string
 }
 
+type NucleiConfig struct {
+	Enabled        bool
+	enabledInvalid bool
+	BinaryPath     string
+	TemplateDir    string
+	RateLimit      int
+	Timeout        time.Duration
+}
+
 // Load reads environment variables and validates the resulting configuration.
 func Load() (Config, error) {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -208,6 +218,17 @@ func Load() (Config, error) {
 		Crypto: CryptoConfig{
 			MasterKey: os.Getenv("KEDAVRA_MASTER_KEY"),
 		},
+		Nuclei: func() NucleiConfig {
+			en, inv := envBoolStrict("NUCLEI_ENABLED")
+			return NucleiConfig{
+				Enabled:        en,
+				enabledInvalid: inv,
+				BinaryPath:     envString("NUCLEI_BINARY_PATH", "/usr/local/bin/nuclei"),
+				TemplateDir:    envString("NUCLEI_TEMPLATE_DIR", "/opt/kedavra/nuclei-templates"),
+				RateLimit:      envInt("NUCLEI_RATE_LIMIT", 5),
+				Timeout:        envDuration("NUCLEI_TIMEOUT", 90*time.Second),
+			}
+		}(),
 		AI: func() AIConfig {
 			aiEnabled, aiInvalid := envBoolStrict("AI_ENABLED")
 			return AIConfig{
@@ -287,6 +308,15 @@ func (c Config) validateSecurity() []string {
 		}
 	} else if strings.EqualFold(c.App.Environment, "production") || strings.EqualFold(c.App.Environment, "staging") {
 		problems = append(problems, "KEDAVRA_MASTER_KEY wajib diisi pada environment staging/production")
+	}
+	if c.Nuclei.enabledInvalid {
+		problems = append(problems, "NUCLEI_ENABLED harus berupa boolean valid (true/false)")
+	}
+	if c.Nuclei.RateLimit < 1 || c.Nuclei.RateLimit > 20 {
+		problems = append(problems, "NUCLEI_RATE_LIMIT harus berada pada rentang 1-20")
+	}
+	if c.Nuclei.Timeout < 10*time.Second || c.Nuclei.Timeout > 300*time.Second {
+		problems = append(problems, "NUCLEI_TIMEOUT harus berada pada rentang 10s-300s")
 	}
 	if c.AI.enabledInvalid {
 		problems = append(problems, "AI_ENABLED harus berupa boolean valid (true/false)")

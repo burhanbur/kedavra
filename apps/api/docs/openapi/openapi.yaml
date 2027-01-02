@@ -1609,6 +1609,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/approve-active-scan:
+    post:
+      tags: [Assets]
+      summary: Catat persetujuan tertulis untuk scan standard/active (assets.update)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Persetujuan tertulis tercatat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetEnvelope" }
+  /api/v1/assets/{id}/revoke-active-scan:
+    post:
+      tags: [Assets]
+      summary: Cabut persetujuan tertulis scan aktif (assets.update)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Persetujuan dicabut
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetEnvelope" }
 components:
   securitySchemes:
     bearerAuth:

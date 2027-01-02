@@ -71,7 +71,17 @@ func run(logger *slog.Logger) error {
 		auditService,
 		nil,
 		safeClient,
-		scan.DefaultSafeChecks(),
+		append(scan.DefaultSafeChecks(), scan.NucleiCheck{
+			Config: scan.NucleiConfig{
+				Enabled:        cfg.Nuclei.Enabled,
+				BinaryPath:     cfg.Nuclei.BinaryPath,
+				TemplateDir:    cfg.Nuclei.TemplateDir,
+				RateLimit:      cfg.Nuclei.RateLimit,
+				Timeout:        cfg.Nuclei.Timeout,
+				RequireNonRoot: true,
+			},
+			Policy: scan.PolicyFromConfig(cfg),
+		}),
 		scan.PolicyFromConfig(cfg),
 		logger,
 	).WithGreyBoxResolver(greyboxService)

@@ -137,6 +137,11 @@ func (s *Service) Trigger(ctx context.Context, rawAssetID string, req TriggerSca
 		if policyErr := ValidateTargetAllowed(asset, req.Profile, s.policy); policyErr != nil {
 			return apperror.New(http.StatusForbidden, apperror.CodeForbidden, policyErr.Error(), nil)
 		}
+		if req.Profile == ProfileStandard || req.Profile == ProfileActive {
+			if nErr := ValidateNucleiAllowed(asset, req.Profile, s.policy); nErr != nil {
+				return apperror.New(http.StatusForbidden, apperror.CodeForbidden, nErr.Error(), nil)
+			}
+		}
 		if mode == "grey_box" {
 			if transportErr := ValidateGreyBoxTransport(asset, s.policy); transportErr != nil {
 				return apperror.New(http.StatusForbidden, apperror.CodeForbidden, transportErr.Error(), nil)
@@ -625,6 +630,15 @@ func (s *Service) ensureRunValidTx(ctx context.Context, txRepo *Repository, asse
 			return AssetTarget{}, ScanRun{}, false, "", err
 		}
 		return lockedAsset, lockedRun, false, msg, nil
+	}
+	if lockedRun.Profile == ProfileStandard || lockedRun.Profile == ProfileActive {
+		if nErr := ValidateNucleiAllowed(lockedAsset, lockedRun.Profile, s.policy); nErr != nil {
+			msg := nErr.Error()
+			if err := txRepo.MarkScanRunFailed(ctx, runID, msg, s.now()); err != nil {
+				return AssetTarget{}, ScanRun{}, false, "", err
+			}
+			return AssetTarget{}, lockedRun, false, msg, nil
+		}
 	}
 	if policyErr := ValidateTargetAllowed(lockedAsset, lockedRun.Profile, s.policy); policyErr != nil {
 		msg := policyErr.Error()

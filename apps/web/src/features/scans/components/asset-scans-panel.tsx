@@ -195,6 +195,16 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
                 <option value="safe">
                   Safe (direkomendasikan: OWASP + Anti-Judol + Cloaking)
                 </option>
+                {mode === 'black_box' ? (
+                  <>
+                    <option value="standard">
+                      Standard (Safe + Nuclei template aman terkurasi)
+                    </option>
+                    <option value="active">
+                      Active (Standard + CVE terkurasi — wajib persetujuan tertulis)
+                    </option>
+                  </>
+                ) : null}
               </select>
             </div>
             <Button

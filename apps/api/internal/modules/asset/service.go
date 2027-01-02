@@ -224,6 +224,8 @@ func (s *Service) Update(ctx context.Context, rawID string, req UpdateRequest, a
 		if resetVerification {
 			existing.VerificationStatus = VerificationUnverified
 			existing.VerifiedAt = nil
+			existing.ActiveScanApprovedBy = nil
+			existing.ActiveScanApprovedAt = nil
 			if txErr := txStore.ExpireActiveVerifications(ctx, existing.ID); txErr != nil {
 				return txErr
 			}
@@ -315,4 +317,66 @@ func isOneOf(value string, allowed ...string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) ApproveActiveScan(ctx context.Context, rawID string, actorID uuid.UUID, ipAddress string) (Response, error) {
+	id, err := parseID(rawID)
+	if err != nil {
+		return Response{}, err
+	}
+	var updated Asset
+	err = s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
+		existing, txErr := txStore.GetByIDForUpdate(ctx, id)
+		if txErr != nil {
+			return txErr
+		}
+		if existing.VerificationStatus != "verified" && !strings.EqualFold(existing.Environment, "lab") {
+			return apperror.BadRequest("Website harus terverifikasi kepemilikannya sebelum menyetujui scan aktif.")
+		}
+		now := time.Now().UTC()
+		existing.ActiveScanApprovedBy = &actorID
+		existing.ActiveScanApprovedAt = &now
+		existing.UpdatedAt = now
+		updated, txErr = txStore.Update(ctx, existing)
+		if txErr != nil {
+			return txErr
+		}
+		return s.recordAuditInTx(ctx, tx, actorID, "asset.active_scan_approved", updated.ID, ipAddress, map[string]any{
+			"environment": updated.Environment,
+			"is_approved": true,
+		})
+	})
+	if err != nil {
+		return Response{}, mapStoreError(err)
+	}
+	return toResponse(updated), nil
+}
+
+func (s *Service) RevokeActiveScan(ctx context.Context, rawID string, actorID uuid.UUID, ipAddress string) (Response, error) {
+	id, err := parseID(rawID)
+	if err != nil {
+		return Response{}, err
+	}
+	var updated Asset
+	err = s.store.WithinTx(ctx, func(txStore store, tx *gorm.DB) error {
+		existing, txErr := txStore.GetByIDForUpdate(ctx, id)
+		if txErr != nil {
+			return txErr
+		}
+		existing.ActiveScanApprovedBy = nil
+		existing.ActiveScanApprovedAt = nil
+		existing.UpdatedAt = time.Now().UTC()
+		updated, txErr = txStore.Update(ctx, existing)
+		if txErr != nil {
+			return txErr
+		}
+		return s.recordAuditInTx(ctx, tx, actorID, "asset.active_scan_revoked", updated.ID, ipAddress, map[string]any{
+			"environment": updated.Environment,
+			"is_approved": false,
+		})
+	})
+	if err != nil {
+		return Response{}, mapStoreError(err)
+	}
+	return toResponse(updated), nil
 }

@@ -96,6 +96,30 @@ func (h *Handler) Delete(c *fiber.Ctx) error {
 	return response.Success(c, http.StatusOK, "Website berhasil dihapus.", nil, nil)
 }
 
+func (h *Handler) ApproveActiveScan(c *fiber.Ctx) error {
+	actorID, ok := currentActorID(c)
+	if !ok {
+		return apperror.New(http.StatusUnauthorized, apperror.CodeUnauthorized, "Autentikasi diperlukan atau tidak valid.", nil)
+	}
+	updated, err := h.service.ApproveActiveScan(c.UserContext(), c.Params("id"), actorID, c.IP())
+	if err != nil {
+		return err
+	}
+	return response.Success(c, http.StatusOK, "Persetujuan tertulis scan aktif berhasil dicatat.", updated, nil)
+}
+
+func (h *Handler) RevokeActiveScan(c *fiber.Ctx) error {
+	actorID, ok := currentActorID(c)
+	if !ok {
+		return apperror.New(http.StatusUnauthorized, apperror.CodeUnauthorized, "Autentikasi diperlukan atau tidak valid.", nil)
+	}
+	updated, err := h.service.RevokeActiveScan(c.UserContext(), c.Params("id"), actorID, c.IP())
+	if err != nil {
+		return err
+	}
+	return response.Success(c, http.StatusOK, "Persetujuan scan aktif berhasil dicabut.", updated, nil)
+}
+
 func currentActorID(c *fiber.Ctx) (uuid.UUID, bool) {
 	identity, ok := httpprincipal.Get(c)
 	if !ok {
