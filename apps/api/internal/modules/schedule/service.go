@@ -46,6 +46,10 @@ type QueueInspector interface {
 	HasTask(ctx context.Context, queueName, taskID string) (bool, error)
 }
 
+type exactQueueInspector interface {
+	HasExactTask(ctx context.Context, queueName, taskID string) (bool, error)
+}
+
 // Service manages per-asset scan schedules and idempotently dispatches due scan runs.
 type Service struct {
 	db               *gorm.DB
@@ -397,9 +401,20 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 					staleAfter = StaleQueuedRunTimeout
 				}
 				staleCutoff := utcNow.Add(-staleAfter)
-				var agedRunIDs []uuid.UUID
+				type agedRunRow struct {
+					ID              uuid.UUID `gorm:"column:id"`
+					IsDeterministic bool      `gorm:"column:is_deterministic"`
+				}
+				var agedRuns []agedRunRow
 				if txErr := tx.Raw(`
-					SELECT sr.id
+					SELECT sr.id,
+					       EXISTS (
+					           SELECT 1 FROM audit_logs al
+					           WHERE al.resource_type = 'scan_run'
+					             AND al.resource_id = sr.id
+					             AND al.action = 'schedule.dispatched'
+					             AND (al.metadata->>'deterministic_task_id') = 'true'
+					       ) AS is_deterministic
 					FROM scan_runs sr
 					WHERE sr.asset_id = ?
 					  AND sr.status = 'queued'::scan_run_status
@@ -415,16 +430,26 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 					      )
 					  )
 					ORDER BY sr.created_at ASC
-				`, sched.AssetID, staleCutoff).Scan(&agedRunIDs).Error; txErr != nil {
+				`, sched.AssetID, staleCutoff).Scan(&agedRuns).Error; txErr != nil {
 					return txErr
 				}
-				for _, agedID := range agedRunIDs {
-					exists, inspErr := s.inspector.HasTask(ctx, queue.Name, ScheduledTaskID(agedID))
+				for _, aged := range agedRuns {
+					var exists bool
+					var inspErr error
+					if aged.IsDeterministic {
+						if exactInsp, ok := s.inspector.(exactQueueInspector); ok {
+							exists, inspErr = exactInsp.HasExactTask(ctx, queue.Name, ScheduledTaskID(aged.ID))
+						} else {
+							exists, inspErr = s.inspector.HasTask(ctx, queue.Name, ScheduledTaskID(aged.ID))
+						}
+					} else {
+						exists, inspErr = s.inspector.HasTask(ctx, queue.Name, ScheduledTaskID(aged.ID))
+					}
 					if inspErr != nil {
 						if errors.Is(inspErr, queue.ErrTaskInspectionInconclusive) {
-							s.logger.Warn("queued scan task inspection inconclusive; leaving run untouched", "scan_run_id", agedID)
+							s.logger.Warn("queued scan task inspection inconclusive; leaving run untouched", "scan_run_id", aged.ID)
 						} else {
-							s.logger.Warn("unable to verify queued scan task; leaving run untouched", "scan_run_id", agedID, "error", inspErr)
+							s.logger.Warn("unable to verify queued scan task; leaving run untouched", "scan_run_id", aged.ID, "error", inspErr)
 						}
 						continue
 					}
@@ -449,12 +474,12 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 						            AND al.action = 'schedule.dispatched'
 						      )
 						  )
-					`, utcNow, agedID)
+					`, utcNow, aged.ID)
 					if recoverRes.Error != nil {
 						return recoverRes.Error
 					}
 					if recoverRes.RowsAffected > 0 {
-						s.logger.Warn("recovered orphaned scheduled scan run missing from queue", "asset_id", sched.AssetID, "scan_run_id", agedID)
+						s.logger.Warn("recovered orphaned scheduled scan run missing from queue", "asset_id", sched.AssetID, "scan_run_id", aged.ID, "deterministic", aged.IsDeterministic)
 					}
 				}
 			}
@@ -495,15 +520,17 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 			}).Error; txErr != nil {
 				return txErr
 			}
+			_, usesDeterministicID := s.dispatcher.(idempotentDispatcher)
 			if txErr := s.audit.RecordInTx(ctx, tx, auditlog.Entry{
 				ActorID:      sched.CreatedBy,
 				Action:       "schedule.dispatched",
 				ResourceType: "scan_run",
 				ResourceID:   &runID,
 				Metadata: map[string]any{
-					"profile":     sched.Profile,
-					"status":      "queued",
-					"environment": asset.Environment,
+					"profile":               sched.Profile,
+					"status":                "queued",
+					"environment":           asset.Environment,
+					"deterministic_task_id": usesDeterministicID,
 				},
 			}); txErr != nil {
 				return txErr

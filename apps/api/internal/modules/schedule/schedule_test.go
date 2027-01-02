@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -309,4 +311,90 @@ func TestScheduleIntegration(t *testing.T) {
 		t.Fatalf("expected orphaned run (schedule_id=NULL with schedule.dispatched audit) marked failed, got %s", orphanStatus)
 	}
 	_ = svc.Delete(context.Background(), verifiedAssetID.String(), newSched.ID.String(), userID, "127.0.0.1")
+}
+
+func TestScheduleRecoveryWithProductionQueueInspector(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_DSN")
+	redisAddr := os.Getenv("TEST_REDIS_ADDR")
+	if dsn == "" || redisAddr == "" {
+		t.Skip("TEST_DATABASE_DSN or TEST_REDIS_ADDR not set; skipping real queue inspector integration test")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	redisCfg := config.RedisConfig{
+		Address:      redisAddr,
+		DB:           14, // isolated test DB, never DB 0
+		DialTimeout:  2 * time.Second,
+		ReadTimeout:  2 * time.Second,
+		WriteTimeout: 2 * time.Second,
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: redisCfg.Address, DB: redisCfg.DB})
+	t.Cleanup(func() {
+		_ = rdb.FlushDB(context.Background())
+		_ = rdb.Close()
+	})
+
+	qClient := queue.NewClient(redisCfg)
+	t.Cleanup(func() { _ = qClient.Close() })
+
+	// Seed an unrelated job so queue "kedavra" DEFINITIVELY exists in Redis.
+	if _, err := qClient.Dispatch(context.Background(), "example:ping", map[string]string{"seed": "true"}); err != nil {
+		t.Fatalf("seed Redis queue: %v", err)
+	}
+
+	userID := uuid.New()
+	assetID := uuid.New()
+	if err := db.Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'RealInsp', ?, ?, 'hash', true)`,
+		userID, "ri_"+userID.String()[:8], "ri_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Real Insp Asset', 'https://realinsp.example.test', 'realinsp.example.test', 'production', 'laravel', 'nginx', 'high', 'verified', ?)`,
+		assetID, userID).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Exec("UPDATE assets SET deleted_at = NOW() WHERE id = ?", assetID) })
+
+	// Use production qClient as BOTH dispatcher and inspector.
+	svc := NewService(db, auditlog.NewService(auditlog.NewRepository(db)), qClient, scan.ScanPolicy{Environment: "production"}, nil).WithInspector(qClient)
+	base := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time { return base }
+
+	sched, err := svc.Create(context.Background(), assetID.String(), CreateScheduleRequest{CronExpr: "*/30 * * * *", Profile: "passive"}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a new deterministic-ID run committed in DB whose job NEVER entered Redis (while queue "kedavra" exists!).
+	lostRunID := uuid.New()
+	if err := db.Exec(`INSERT INTO scan_runs (id, asset_id, schedule_id, mode, profile, status, target_url, created_by, created_at)
+		VALUES (?, ?, ?, 'black_box', 'passive'::scan_profile, 'queued'::scan_run_status, 'https://realinsp.example.test', ?, ?)`,
+		lostRunID, assetID, sched.ID, userID, base.Add(-30*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO audit_logs (id, actor_id, action, resource_type, resource_id, metadata, created_at)
+		VALUES (?, ?, 'schedule.dispatched', 'scan_run', ?, '{"deterministic_task_id":true,"profile":"passive","status":"queued"}'::jsonb, ?)`,
+		uuid.New(), userID, lostRunID, base.Add(-30*time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// DispatchDue MUST recover lostRunID via HasExactTask (queue exists, task absent) and dispatch the new run once!
+	res, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 10, 30, 5, 0, time.UTC))
+	if err != nil || res.Dispatched != 1 {
+		t.Fatalf("expected recovery + 1 dispatch with real inspector, got %+v err=%v", res, err)
+	}
+	var lostStatus string
+	_ = db.Raw(`SELECT status::text FROM scan_runs WHERE id = ?`, lostRunID).Scan(&lostStatus)
+	if lostStatus != "failed" {
+		t.Fatalf("expected deterministic lost run marked failed, got %s", lostStatus)
+	}
+
+	// The newly dispatched run IS live in Redis -> repeating immediately MUST NOT double enqueue!
+	res2, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 11, 0, 5, 0, time.UTC))
+	if err != nil || res2.Dispatched != 0 || res2.Skipped != 1 {
+		t.Fatalf("expected live deterministic job in Redis to block duplicate dispatch, got %+v err=%v", res2, err)
+	}
+	_ = svc.Delete(context.Background(), assetID.String(), sched.ID.String(), userID, "127.0.0.1")
 }

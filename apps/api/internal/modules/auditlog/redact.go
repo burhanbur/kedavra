@@ -74,7 +74,8 @@ var metadataFieldValidators = map[string]fieldValidator{
 	"is_active":           boolValidator,
 	"is_enabled":          boolValidator,
 	"is_approved":         boolValidator,
-	"is_client_redacted":  boolValidator,
+	"is_client_redacted":    boolValidator,
+	"deterministic_task_id": boolValidator,
 }
 
 // RedactMetadata returns a sanitized copy containing only schema-validated fields.

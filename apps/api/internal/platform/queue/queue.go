@@ -164,6 +164,38 @@ func findLegacyScanRunTask(inspector legacyTaskLister, queueName, runID string) 
 	return false, ErrTaskInspectionInconclusive
 }
 
+// HasExactTask performs an atomic single-key lookup for a task enqueued with a
+// deterministic TaskID. Returns (false, nil) when the task is definitively absent
+// (ErrTaskNotFound/ErrQueueNotFound) or already in a terminal state (archived/completed).
+// Do NOT use this for legacy runs enqueued without a deterministic TaskID.
+func (c *Client) HasExactTask(_ context.Context, queueName, taskID string) (bool, error) {
+	if !c.hasRedis {
+		return false, fmt.Errorf("queue inspector is not configured")
+	}
+	if queueName == "" {
+		queueName = Name
+	}
+	if taskID == "" {
+		return false, fmt.Errorf("task ID is required")
+	}
+	inspector := asynq.NewInspector(c.redisOpt)
+	defer func() { _ = inspector.Close() }()
+
+	info, err := inspector.GetTaskInfo(queueName, taskID)
+	if err != nil {
+		if errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("inspect exact task %s: %w", taskID, err)
+	}
+	switch info.State {
+	case asynq.TaskStatePending, asynq.TaskStateActive, asynq.TaskStateScheduled, asynq.TaskStateRetry, asynq.TaskStateAggregating:
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
 // HasTask checks whether a task with taskID is still pending, active, scheduled, retrying,
 // or aggregating in queueName. For deterministic scheduled scan IDs ("schedule-scan:<runID>"),
 // it also performs a bounded fail-safe scan for legacy pre-upgrade scan:run jobs carrying
