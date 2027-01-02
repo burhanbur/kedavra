@@ -276,7 +276,8 @@ func (s *SafeSender) sendEmail(ctx context.Context, cfg ChannelConfig, msg Alert
 	if err := wc.Close(); err != nil {
 		return errors.New("gagal menyelesaikan pengiriman email")
 	}
-	// Once the relay confirms DATA with 250 (wc.Close == nil), do not retry on QUIT failure.
-	_ = client.Quit()
+	// Once the relay confirms DATA with 250 (wc.Close == nil), return immediately
+	// without waiting for a QUIT reply that could stall until the job deadline.
+	// Deferred client.Close()/conn.Close() tears down the TCP socket immediately.
 	return nil
 }

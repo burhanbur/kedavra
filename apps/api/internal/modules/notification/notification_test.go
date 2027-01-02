@@ -546,3 +546,145 @@ func TestProcessDelivery_SinglePoolConnAndDropBeforeQuit(t *testing.T) {
 		t.Fatalf("expected no re-send after sent, err=%v accepts=%d", err, dataAccepts.Load())
 	}
 }
+
+func TestProcessDelivery_HangOnQuitAfterData250MarksSent(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_DSN")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_DSN not set; skipping PostgreSQL integration test")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	// Local SMTP fixture that replies 250 OK to DATA, then keeps the socket OPEN
+	// without ever answering QUIT (simulating a stalled QUIT reply).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	var dataAccepts atomic.Int32
+	stopFixture := make(chan struct{})
+	defer close(stopFixture)
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				_, _ = c.Write([]byte("220 hang-quit-fixture ESMTP\r\n"))
+				sc := bufio.NewScanner(c)
+				inData := false
+				for sc.Scan() {
+					line := sc.Text()
+					if inData {
+						if line == "." {
+							dataAccepts.Add(1)
+							_, _ = c.Write([]byte("250 OK\r\n"))
+							// Keep connection open silently without replying to QUIT.
+							select {
+							case <-stopFixture:
+							case <-time.After(5 * time.Second):
+							}
+							return
+						}
+						continue
+					}
+					up := strings.ToUpper(line)
+					switch {
+					case strings.HasPrefix(up, "EHLO"), strings.HasPrefix(up, "HELO"):
+						_, _ = c.Write([]byte("250-hang-quit-fixture\r\n250 OK\r\n"))
+					case strings.HasPrefix(up, "MAIL FROM"), strings.HasPrefix(up, "RCPT TO"):
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					case up == "DATA":
+						inData = true
+						_, _ = c.Write([]byte("354 End data with <CR><LF>.<CR><LF>\r\n"))
+					default:
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	relay := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	userID := uuid.New()
+	assetID := uuid.New()
+	runID := uuid.New()
+	if err := db.WithContext(ctx).Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'QuitTester', ?, ?, 'hash', true)`,
+		userID, "qt_"+userID.String()[:8], "qt_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithContext(ctx).Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Quit Asset', 'https://quit.example.test', 'quit.example.test', 'production', 'laravel', 'nginx', 'high', 'verified', ?)`,
+		assetID, userID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithContext(ctx).Exec(`INSERT INTO scan_runs (id, asset_id, mode, profile, status, target_url, critical_count, high_count, medium_count, created_by)
+		VALUES (?, ?, 'black_box', 'safe', 'completed', 'https://quit.example.test', 1, 0, 0, ?)`,
+		runID, assetID, userID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cipher, _ := platformcrypto.NewCipher(strings.Repeat("q", 32))
+	sender := NewSafeSender(nil).WithSMTPPolicy([]string{relay}, 2*time.Second)
+	disp := &fakeDisp{}
+	svc := NewService(db, auditlog.NewService(auditlog.NewRepository(db)), cipher, disp, sender, nil).
+		WithAllowedSMTPHosts([]string{relay})
+
+	ch, err := svc.CreateChannel(ctx, CreateChannelRequest{
+		Name:        "Hang Quit Email",
+		ChannelType: "email",
+		MinSeverity: "high",
+		Config: ChannelConfig{
+			SMTPHost:  "127.0.0.1",
+			SMTPPort:  port,
+			FromEmail: "sec@example.test",
+			ToEmail:   "it@example.test",
+		},
+	}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.DeleteChannel(context.Background(), ch.ID.String(), userID, "127.0.0.1") })
+
+	if n, err := svc.EnqueueForScanRun(ctx, runID); err != nil || n != 1 {
+		t.Fatalf("expected 1 enqueued delivery, got n=%d err=%v", n, err)
+	}
+	delID, _ := uuid.Parse(disp.ids[0])
+
+	start := time.Now()
+	if err := svc.ProcessDelivery(ctx, delID); err != nil {
+		t.Fatalf("ProcessDelivery must not stall on missing QUIT reply after 250 DATA: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("ProcessDelivery waited too long on silent QUIT: %v", elapsed)
+	}
+
+	var status, lastErr string
+	var attempts int
+	if err := db.WithContext(context.Background()).Raw(`SELECT status::text, attempt_count, COALESCE(last_error,'') FROM notification_deliveries WHERE id = ?`, delID).Row().Scan(&status, &attempts, &lastErr); err != nil {
+		t.Fatal(err)
+	}
+	if status != "sent" || attempts != 1 || lastErr != "" || dataAccepts.Load() != 1 {
+		t.Fatalf("expected sent with attempt_count=1 and 1 DATA accept, got status=%s attempts=%d err=%q accepts=%d", status, attempts, lastErr, dataAccepts.Load())
+	}
+
+	// Replay must be a no-op and must never send DATA again.
+	if err := svc.ProcessDelivery(context.Background(), delID); err != nil || dataAccepts.Load() != 1 {
+		t.Fatalf("expected replay no-op without resending DATA, err=%v accepts=%d", err, dataAccepts.Load())
+	}
+}
