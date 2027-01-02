@@ -23,6 +23,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/whitebox"
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
 	platformcrypto "github.com/bmafazi/kedavra/apps/api/internal/platform/crypto"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
@@ -155,6 +156,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		configaudit.NewService(configaudit.NewRepository(db), auditLogService),
 		validator,
 	)
+	whiteboxHandler := whitebox.NewHandler(
+		whitebox.NewService(db, auditLogService, masterCipher, cfg.WhiteBox.AllowedGitHosts),
+		validator,
+	)
 	aiHandler := ai.NewHandler(
 		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
 		validator,
@@ -189,6 +194,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Report:            reportHandler,
 		Dependency:        dependencyHandler,
 		ConfigAudit:       configAuditHandler,
+		WhiteBox:          whiteboxHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

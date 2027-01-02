@@ -1885,6 +1885,92 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/repositories:
+    get:
+      tags: [WhiteBox]
+      summary: Daftar repository Git read-only aset tanpa token (whitebox.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar repository
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [WhiteBox]
+      summary: Hubungkan repository Git read-only HTTPS (repositories.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, repo_url]
+              properties:
+                provider: { type: string, enum: [github, gitlab, gitea, generic] }
+                repo_url: { type: string, maxLength: 512 }
+                default_branch: { type: string, maxLength: 120 }
+                token: { type: string, maxLength: 512 }
+      responses:
+        "201":
+          description: Repository terhubung dengan token terenkripsi AES-256-GCM
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/repositories/{repoId}:
+    delete:
+      tags: [WhiteBox]
+      summary: Hapus koneksi repository Git aset (repositories.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: repoId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Repository dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/whitebox/scans:
+    get:
+      tags: [WhiteBox]
+      summary: Riwayat scan SAST & secret white-box (whitebox.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Riwayat scan SAST
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/whitebox/scans/zip:
+    post:
+      tags: [WhiteBox]
+      summary: Upload ZIP source code untuk SAST & secret scan dengan auto-purge workspace (whitebox.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Scan selesai; ZIP dan workspace langsung dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:

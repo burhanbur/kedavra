@@ -32,6 +32,11 @@ type Config struct {
 	Nuclei    NucleiConfig
 	Storage   StorageConfig
 	OSV       OSVConfig
+	WhiteBox  WhiteBoxConfig
+}
+
+type WhiteBoxConfig struct {
+	AllowedGitHosts []string
 }
 
 type OSVConfig struct {
@@ -241,6 +246,9 @@ func Load() (Config, error) {
 				Timeout:        envDuration("OSV_TIMEOUT", 15*time.Second),
 			}
 		}(),
+		WhiteBox: WhiteBoxConfig{
+			AllowedGitHosts: envList("ALLOWED_GIT_HOSTS", nil),
+		},
 		Storage: StorageConfig{
 			EvidenceDir:      envString("EVIDENCE_STORAGE_DIR", "./storage/finding-evidences"),
 			EvidenceMaxBytes: int64(envInt("EVIDENCE_MAX_BYTES", 2*1024*1024)),

@@ -23,6 +23,7 @@ import { AssetBaselinesPanel } from '@/features/baselines/components/asset-basel
 import { GreyboxProfilesPanel } from '@/features/greybox/components/greybox-profiles-panel'
 import { AssetDependenciesPanel } from '@/features/dependencies/components/asset-dependencies-panel'
 import { WhiteboxConfigWizard } from '@/features/whitebox/components/whitebox-config-wizard'
+import { WhiteboxSourcePanel } from '@/features/whitebox/components/whitebox-source-panel'
 import { AssetReportsPanel } from '@/features/reports/components/asset-reports-panel'
 import {
   FindingStatusBadge,
@@ -34,7 +35,7 @@ import { useFindings } from '@/features/findings/hooks/use-findings'
 import { AssetScansPanel } from '@/features/scans/components/asset-scans-panel'
 import { cn } from '@/lib/utils'
 
-type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'whitebox' | 'reports' | 'findings'
+type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'whitebox' | 'source-sast' | 'reports' | 'findings'
 
 export function AssetDetailPage() {
   const navigate = useNavigate()
@@ -62,6 +63,7 @@ export function AssetDetailPage() {
     { id: 'greybox', label: 'Auth Grey-Box' },
     { id: 'dependencies', label: 'Dependency (A03)' },
     { id: 'whitebox', label: 'White-Box Config' },
+    { id: 'source-sast', label: 'Source SAST' },
     { id: 'reports', label: 'Laporan' },
     {
       id: 'findings',
@@ -270,6 +272,10 @@ export function AssetDetailPage() {
 
             {activeTab === 'checklist' ? (
               <AssetAssessmentsPanel assetId={query.data.id} />
+            ) : null}
+
+            {activeTab === 'source-sast' ? (
+              <WhiteboxSourcePanel assetId={query.data.id} />
             ) : null}
 
             {activeTab === 'whitebox' ? (
