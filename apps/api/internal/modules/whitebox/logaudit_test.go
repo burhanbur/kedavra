@@ -227,6 +227,33 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		t.Fatalf("deep JSON redaction not idempotent (c2=%d): %s", deepC2, deep2)
 	}
 
+	// Regression: embedded JSON string crossing max depth (msg string at depth 6, decoded inner object at depth 7).
+	embeddedInner, err := json.Marshal(map[string]any{"secret": "SYNTH_EMBED_DEEP_SECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	embeddedDeep := map[string]any{"msg": string(embeddedInner)}
+	for i := 0; i < 5; i++ {
+		embeddedDeep = map[string]any{"nested": embeddedDeep}
+	}
+	embeddedDeep["path"] = "/uploads/embed-deep.php"
+	embeddedDeep["status"] = 500
+	embeddedDeepBytes, err := json.Marshal(embeddedDeep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed1, edC1 := RedactLogLine(string(embeddedDeepBytes))
+	if edC1 == 0 || strings.Contains(ed1, "SYNTH_EMBED_DEEP_SECRET") || !json.Valid([]byte(ed1)) {
+		t.Fatalf("embedded deep JSON leaked secret or became invalid (c1=%d): %s", edC1, ed1)
+	}
+	if !strings.Contains(ed1, `"/uploads/embed-deep.php"`) || !strings.Contains(ed1, `"status":500`) {
+		t.Fatalf("embedded deep JSON lost top-level path/status: %s", ed1)
+	}
+	ed2, edC2 := RedactLogLine(ed1)
+	if ed2 != ed1 || edC2 != 0 {
+		t.Fatalf("embedded deep JSON redaction not idempotent (c2=%d): %s", edC2, ed2)
+	}
+
 	// Cross-stage analysis test: feed Unicode + quoted-secret JSON lines directly through AnalyzeLogs.
 	// Set-Cookie redacted, path/status preserved, expected anomalies detected.
 	preRedacted1, _ := RedactLogLine(jsonLines[0])

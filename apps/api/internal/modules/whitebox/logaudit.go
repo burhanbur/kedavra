@@ -553,11 +553,14 @@ func redactJSONValue(v any, depth int) (any, int) {
 		// If a string field itself holds a valid JSON object (escaped JSON), redact recursively
 		// using the real JSON parser so literal quotes inside sibling fields never leak or break syntax.
 		if inner, ok := tryDecodeJSONObject(x); ok {
-			_, nc := redactJSONValue(inner, depth+1)
+			nv, nc := redactJSONValue(inner, depth+1)
 			if nc == 0 {
 				return x, 0
 			}
-			if encoded, ok := tryMarshalJSONNoEscape(inner); ok {
+			if sv, ok := nv.(string); ok {
+				return sv, nc
+			}
+			if encoded, ok := tryMarshalJSONNoEscape(nv); ok {
 				return encoded, nc
 			}
 		}
