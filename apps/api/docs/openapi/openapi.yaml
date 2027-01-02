@@ -1997,6 +1997,79 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/schedules:
+    get:
+      tags: [Schedules]
+      summary: Daftar jadwal scan otomatis per website (schedules.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar jadwal scan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [Schedules]
+      summary: Buat jadwal scan otomatis per website verified (schedules.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cron_expr, profile]
+              properties:
+                cron_expr: { type: string, maxLength: 100 }
+                profile: { type: string, enum: [passive, safe, standard] }
+                is_enabled: { type: boolean }
+      responses:
+        "201":
+          description: Jadwal berhasil dibuat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/schedules/{scheduleId}:
+    patch:
+      tags: [Schedules]
+      summary: Perbarui atau jeda jadwal scan (schedules.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: scheduleId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cron_expr: { type: string, maxLength: 100 }
+                profile: { type: string, enum: [passive, safe, standard] }
+                is_enabled: { type: boolean }
+      responses:
+        "200":
+          description: Jadwal berhasil diperbarui
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    delete:
+      tags: [Schedules]
+      summary: Hapus jadwal scan otomatis (schedules.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: scheduleId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Jadwal berhasil dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:

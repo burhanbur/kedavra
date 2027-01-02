@@ -13,6 +13,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/schedule"
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
 	platformcrypto "github.com/bmafazi/kedavra/apps/api/internal/platform/crypto"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
@@ -123,7 +124,14 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	logger.Info("queue worker started", "queue", queue.Name, "concurrency", cfg.Queue.Concurrency, "ai_queue", queue.AIName, "ai_concurrency", cfg.AI.Concurrency, "ai_enabled", cfg.AI.Enabled)
+	if cfg.Scheduler.Enabled {
+		qClient := queue.NewClient(cfg.Redis)
+		defer func() { _ = qClient.Close() }()
+		scheduler := schedule.NewService(db, auditService, qClient, scan.PolicyFromConfig(cfg), logger)
+		go scheduler.StartLoop(ctx, cfg.Scheduler.Interval)
+	}
+
+	logger.Info("queue worker started", "queue", queue.Name, "concurrency", cfg.Queue.Concurrency, "ai_queue", queue.AIName, "ai_concurrency", cfg.AI.Concurrency, "ai_enabled", cfg.AI.Enabled, "scheduler_enabled", cfg.Scheduler.Enabled)
 	<-ctx.Done()
 	logger.Info("worker shutdown signal received")
 	aiWorker.Shutdown()

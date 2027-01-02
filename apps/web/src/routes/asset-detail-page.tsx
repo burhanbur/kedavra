@@ -34,9 +34,10 @@ import {
 } from '@/features/findings/components/finding-badges'
 import { useFindings } from '@/features/findings/hooks/use-findings'
 import { AssetScansPanel } from '@/features/scans/components/asset-scans-panel'
+import { AssetSchedulesPanel } from '@/features/schedules/components/asset-schedules-panel'
 import { cn } from '@/lib/utils'
 
-type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'whitebox' | 'source-sast' | 'log-hunting' | 'reports' | 'findings'
+type AssetTab = 'overview' | 'scans' | 'schedules' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'whitebox' | 'source-sast' | 'log-hunting' | 'reports' | 'findings'
 
 export function AssetDetailPage() {
   const navigate = useNavigate()
@@ -59,6 +60,7 @@ export function AssetDetailPage() {
   const tabs: Array<{ id: AssetTab; label: string }> = [
     { id: 'overview', label: 'Ringkasan & Verifikasi' },
     { id: 'scans', label: 'Scan Keamanan' },
+    { id: 'schedules', label: 'Jadwal' },
     { id: 'baselines', label: 'Baseline Halaman' },
     { id: 'checklist', label: 'Checklist OWASP' },
     { id: 'greybox', label: 'Auth Grey-Box' },
@@ -266,6 +268,13 @@ export function AssetDetailPage() {
 
             {activeTab === 'scans' ? (
               <AssetScansPanel assetId={query.data.id} />
+            ) : null}
+
+            {activeTab === 'schedules' ? (
+              <AssetSchedulesPanel
+                assetId={query.data.id}
+                verificationStatus={query.data.verification_status}
+              />
             ) : null}
 
             {activeTab === 'baselines' ? (

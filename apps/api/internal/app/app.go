@@ -21,6 +21,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/report"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/schedule"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/whitebox"
@@ -160,6 +161,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		whitebox.NewService(db, auditLogService, masterCipher, cfg.WhiteBox.AllowedGitHosts),
 		validator,
 	)
+	scheduleHandler := schedule.NewHandler(
+		schedule.NewService(db, auditLogService, queueClient, scan.PolicyFromConfig(cfg), logger),
+		validator,
+	)
 	aiHandler := ai.NewHandler(
 		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
 		validator,
@@ -195,6 +200,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Dependency:        dependencyHandler,
 		ConfigAudit:       configAuditHandler,
 		WhiteBox:          whiteboxHandler,
+		Schedule:          scheduleHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

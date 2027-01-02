@@ -17,6 +17,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/report"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/schedule"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/whitebox"
@@ -44,6 +45,7 @@ type Routes struct {
 	Dependency        *dependency.Handler
 	ConfigAudit       *configaudit.Handler
 	WhiteBox          *whitebox.Handler
+	Schedule          *schedule.Handler
 	RateLimit         fiber.Handler
 	Authenticate      fiber.Handler
 	RequirePermission permissionMiddleware
@@ -81,6 +83,7 @@ func Register(app *fiber.App, cfg config.Config, routes Routes) {
 	dependency.RegisterRoutes(api, routes.Dependency, routes.Authenticate, dependencyPermissionMiddleware(routes.RequirePermission))
 	configaudit.RegisterRoutes(api, routes.ConfigAudit, routes.Authenticate, configAuditPermissionMiddleware(routes.RequirePermission))
 	whitebox.RegisterRoutes(api, routes.WhiteBox, routes.Authenticate, whiteboxPermissionMiddleware(routes.RequirePermission))
+	schedule.RegisterRoutes(api, routes.Schedule, routes.Authenticate, schedulePermissionMiddleware(routes.RequirePermission))
 }
 
 func userPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
@@ -136,5 +139,9 @@ func configAuditPermissionMiddleware(require permissionMiddleware) func(string) 
 }
 
 func whiteboxPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
+	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
+}
+
+func schedulePermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
 	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
 }

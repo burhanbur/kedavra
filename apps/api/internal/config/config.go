@@ -33,6 +33,13 @@ type Config struct {
 	Storage   StorageConfig
 	OSV       OSVConfig
 	WhiteBox  WhiteBoxConfig
+	Scheduler SchedulerConfig
+}
+
+type SchedulerConfig struct {
+	Enabled        bool
+	enabledInvalid bool
+	Interval       time.Duration
 }
 
 type WhiteBoxConfig struct {
@@ -249,6 +256,21 @@ func Load() (Config, error) {
 		WhiteBox: WhiteBoxConfig{
 			AllowedGitHosts: envList("ALLOWED_GIT_HOSTS", nil),
 		},
+		Scheduler: func() SchedulerConfig {
+			raw := strings.TrimSpace(os.Getenv("SCHEDULER_ENABLED"))
+			if raw == "" {
+				return SchedulerConfig{
+					Enabled:  true,
+					Interval: envDuration("SCHEDULER_INTERVAL", time.Minute),
+				}
+			}
+			en, inv := envBoolStrict("SCHEDULER_ENABLED")
+			return SchedulerConfig{
+				Enabled:        en,
+				enabledInvalid: inv,
+				Interval:       envDuration("SCHEDULER_INTERVAL", time.Minute),
+			}
+		}(),
 		Storage: StorageConfig{
 			EvidenceDir:      envString("EVIDENCE_STORAGE_DIR", "./storage/finding-evidences"),
 			EvidenceMaxBytes: int64(envInt("EVIDENCE_MAX_BYTES", 2*1024*1024)),
@@ -326,6 +348,12 @@ func (c Config) validateApplication() []string {
 	}
 	if c.OSV.Timeout < time.Second || c.OSV.Timeout > 60*time.Second {
 		problems = append(problems, "OSV_TIMEOUT harus berada pada rentang 1s-60s")
+	}
+	if c.Scheduler.enabledInvalid {
+		problems = append(problems, "SCHEDULER_ENABLED harus berupa boolean valid (true/false)")
+	}
+	if c.Scheduler.Interval != 0 && (c.Scheduler.Interval < 10*time.Second || c.Scheduler.Interval > time.Hour) {
+		problems = append(problems, "SCHEDULER_INTERVAL harus berada pada rentang 10s-1h")
 	}
 	return problems
 }
