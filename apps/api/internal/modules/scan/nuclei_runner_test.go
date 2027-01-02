@@ -2,6 +2,8 @@ package scan
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"errors"
 	"strings"
 	"testing"
@@ -109,8 +111,8 @@ func TestValidateNucleiAllowedEnforcesApprovalGates(t *testing.T) {
 }
 
 func TestParseNucleiJSONLDedupAndRedactsRawBodies(t *testing.T) {
-	line1 := `{"template-id":"CVE-2024-12345","info":{"name":"Sample Vuln","severity":"high","description":"desc","classification":{"cve-id":["CVE-2024-12345"],"cwe-id":["CWE-79"]}},"matched-at":"https://stg.example.test/path?token=SYNTH_QUERY_SECRET#frag","type":"http","request":"GET /secret HTTP/1.1\nAuthorization: Bearer SYNTH_RAW_REQ","response":"SYNTH_RAW_RESP","curl-command":"curl -H SYNTH_CURL","extracted-results":["SYNTH_EXTRACTED"]}`
-	line2 := `{"template-id":"CVE-2024-12345","info":{"name":"Sample Vuln","severity":"high"},"matched-at":"https://stg.example.test/path?other=1","type":"http"}`
+	line1 := `{"template-id":"CVE-2024-12345","info":{"name":"SYNTH_FREE_TITLE","severity":"high","description":"SYNTH_FREE_DESC","classification":{"cve-id":["CVE-2024-12345"],"cwe-id":["CWE-79"]}},"matched-at":"https://stg.example.test/SYNTH_SECRET_PATH?token=SYNTH_QUERY_SECRET#frag","type":"http","request":"GET /secret HTTP/1.1\nAuthorization: Bearer SYNTH_RAW_REQ","response":"SYNTH_RAW_RESP","curl-command":"curl -H SYNTH_CURL","extracted-results":["SYNTH_EXTRACTED"]}`
+	line2 := `{"template-id":"CVE-2024-12345","info":{"name":"Other","severity":"high"},"matched-at":"https://stg.example.test/other?other=1","type":"http"}`
 	lineBad := `not-json`
 
 	findings, err := ParseNucleiJSONL([]byte(strings.Join([]string{line1, line2, lineBad}, "\n")))
@@ -125,7 +127,7 @@ func TestParseNucleiJSONLDedupAndRedactsRawBodies(t *testing.T) {
 		t.Fatalf("unexpected finding classification: %+v", f)
 	}
 	combined := f.Title + " " + f.SummaryPlain + " " + *f.AffectedURL + " " + string(f.EvidenceRedacted)
-	for _, secret := range []string{"SYNTH_QUERY_SECRET", "SYNTH_RAW_REQ", "SYNTH_RAW_RESP", "SYNTH_CURL", "SYNTH_EXTRACTED"} {
+	for _, secret := range []string{"SYNTH_FREE_TITLE", "SYNTH_FREE_DESC", "SYNTH_SECRET_PATH", "SYNTH_QUERY_SECRET", "SYNTH_RAW_REQ", "SYNTH_RAW_RESP", "SYNTH_CURL", "SYNTH_EXTRACTED"} {
 		if strings.Contains(combined, secret) {
 			t.Fatalf("raw Nuclei secret %q leaked into finding: %s", secret, combined)
 		}
@@ -143,8 +145,17 @@ func TestNucleiCheckDisabledNonRootAndMockExecution(t *testing.T) {
 		t.Fatalf("expected skipped when disabled, got %s", disabled.Status)
 	}
 
+	noEgress := NucleiCheck{
+		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true, EgressPolicy: ""},
+		Policy: ScanPolicy{Environment: "staging"},
+		EUID:   func() int { return 1000 },
+	}.Run(context.Background(), in)
+	if noEgress.Status != CheckStatusError {
+		t.Fatalf("expected error without fail_closed egress policy, got %s", noEgress.Status)
+	}
+
 	rootCheck := NucleiCheck{
-		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true},
+		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true, EgressPolicy: "fail_closed"},
 		Policy: ScanPolicy{Environment: "staging"},
 		EUID:   func() int { return 0 },
 	}.Run(context.Background(), in)
@@ -152,10 +163,18 @@ func TestNucleiCheckDisabledNonRootAndMockExecution(t *testing.T) {
 		t.Fatalf("expected error when running as root, got %s", rootCheck.Status)
 	}
 
+	// Verify minimalNucleiEnv excludes sensitive server secrets.
+	minEnv := strings.Join(minimalNucleiEnv(), "\n")
+	for _, key := range []string{"DB_PASSWORD", "JWT_SIGNING_KEY", "KEDAVRA_MASTER_KEY", "REDIS_PASSWORD"} {
+		if strings.Contains(minEnv, key) {
+			t.Fatalf("minimalNucleiEnv must not contain %s", key)
+		}
+	}
+
 	var capturedBin string
 	var capturedArgs []string
 	mockRes := NucleiCheck{
-		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RateLimit: 5, Timeout: 30 * time.Second, RequireNonRoot: true},
+		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RateLimit: 5, Timeout: 30 * time.Second, RequireNonRoot: true, EgressPolicy: "fail_closed"},
 		Policy: ScanPolicy{Environment: "staging"},
 		EUID:   func() int { return 1000 },
 		Runner: func(_ context.Context, bin string, args []string) ([]byte, error) {
@@ -169,5 +188,51 @@ func TestNucleiCheckDisabledNonRootAndMockExecution(t *testing.T) {
 	}
 	if capturedBin != "/usr/local/bin/nuclei" || len(capturedArgs) == 0 {
 		t.Fatalf("unexpected binary/args: %q %v", capturedBin, capturedArgs)
+	}
+}
+
+func TestNucleiHelperProcess(t *testing.T) {
+	if len(os.Args) < 4 || os.Args[len(os.Args)-1] != "__kedavra_nuclei_env_probe__" {
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "getwd error: %v\n", err)
+		os.Exit(2)
+	}
+	fmt.Printf("CWD=%s\n", cwd)
+	for _, kv := range os.Environ() {
+		fmt.Println(kv)
+	}
+	os.Exit(0)
+}
+
+func TestDefaultCommandRunner_MinimalEnvAndCwd(t *testing.T) {
+	t.Setenv("DB_PASSWORD", "SYNTH_DB_SECRET")
+	t.Setenv("JWT_SIGNING_KEY", "SYNTH_JWT_SECRET")
+	t.Setenv("KEDAVRA_MASTER_KEY", "SYNTH_MASTER_SECRET")
+	t.Setenv("REDIS_PASSWORD", "SYNTH_REDIS_SECRET")
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable failed: %v", err)
+	}
+	out, err := DefaultCommandRunner(context.Background(), exe, []string{"-test.run=^TestNucleiHelperProcess$", "--", "__kedavra_nuclei_env_probe__"})
+	if err != nil {
+		t.Fatalf("DefaultCommandRunner stub failed: %v (out=%s)", err, string(out))
+	}
+	text := string(out)
+	if !strings.Contains(text, "CWD=/tmp\n") {
+		t.Fatalf("expected child cwd /tmp, got:\n%s", text)
+	}
+	for _, forbidden := range []string{"SYNTH_DB_SECRET", "SYNTH_JWT_SECRET", "SYNTH_MASTER_SECRET", "SYNTH_REDIS_SECRET", "DB_PASSWORD=", "JWT_SIGNING_KEY=", "KEDAVRA_MASTER_KEY=", "REDIS_PASSWORD="} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("child env leaked %q:\n%s", forbidden, text)
+		}
+	}
+	for _, allowed := range []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "TMPDIR=/tmp"} {
+		if !strings.Contains(text, allowed) {
+			t.Fatalf("expected minimal env %q missing:\n%s", allowed, text)
+		}
 	}
 }

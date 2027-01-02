@@ -143,6 +143,7 @@ type NucleiConfig struct {
 	TemplateDir    string
 	RateLimit      int
 	Timeout        time.Duration
+	EgressPolicy   string
 }
 
 // Load reads environment variables and validates the resulting configuration.
@@ -227,6 +228,7 @@ func Load() (Config, error) {
 				TemplateDir:    envString("NUCLEI_TEMPLATE_DIR", "/opt/kedavra/nuclei-templates"),
 				RateLimit:      envInt("NUCLEI_RATE_LIMIT", 5),
 				Timeout:        envDuration("NUCLEI_TIMEOUT", 90*time.Second),
+				EgressPolicy:   envString("NUCLEI_SANDBOX_EGRESS_POLICY", ""),
 			}
 		}(),
 		AI: func() AIConfig {
@@ -317,6 +319,9 @@ func (c Config) validateSecurity() []string {
 	}
 	if c.Nuclei.Timeout < 10*time.Second || c.Nuclei.Timeout > 300*time.Second {
 		problems = append(problems, "NUCLEI_TIMEOUT harus berada pada rentang 10s-300s")
+	}
+	if c.Nuclei.Enabled && !strings.EqualFold(strings.TrimSpace(c.Nuclei.EgressPolicy), "fail_closed") {
+		problems = append(problems, "NUCLEI_ENABLED=true hanya diizinkan bila NUCLEI_SANDBOX_EGRESS_POLICY=fail_closed")
 	}
 	if c.AI.enabledInvalid {
 		problems = append(problems, "AI_ENABLED harus berupa boolean valid (true/false)")

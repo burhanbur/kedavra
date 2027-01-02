@@ -1612,7 +1612,7 @@ paths:
   /api/v1/assets/{id}/approve-active-scan:
     post:
       tags: [Assets]
-      summary: Catat persetujuan tertulis untuk scan standard/active (assets.update)
+      summary: Catat persetujuan tertulis untuk scan standard/active (assets.approve_active)
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1625,7 +1625,7 @@ paths:
   /api/v1/assets/{id}/revoke-active-scan:
     post:
       tags: [Assets]
-      summary: Cabut persetujuan tertulis scan aktif (assets.update)
+      summary: Cabut persetujuan tertulis scan aktif (assets.approve_active)
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }

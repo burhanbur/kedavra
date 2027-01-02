@@ -79,6 +79,7 @@ func run(logger *slog.Logger) error {
 				RateLimit:      cfg.Nuclei.RateLimit,
 				Timeout:        cfg.Nuclei.Timeout,
 				RequireNonRoot: true,
+				EgressPolicy:   cfg.Nuclei.EgressPolicy,
 			},
 			Policy: scan.PolicyFromConfig(cfg),
 		}),

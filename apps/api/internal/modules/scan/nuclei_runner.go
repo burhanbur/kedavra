@@ -74,14 +74,25 @@ type NucleiConfig struct {
 	RateLimit      int
 	Timeout        time.Duration
 	RequireNonRoot bool
+	EgressPolicy   string   // Must be "fail_closed" before Nuclei may launch.
 	Templates      []string // Optional subset; every entry MUST be inside the curated allowlist.
 }
 
 type CommandRunner func(ctx context.Context, binary string, args []string) ([]byte, error)
 
+func minimalNucleiEnv() []string {
+	return []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"HOME=/tmp",
+		"TMPDIR=/tmp",
+	}
+}
+
 func DefaultCommandRunner(ctx context.Context, binary string, args []string) ([]byte, error) {
-	// Strictly execute binary directly with argv slice — NEVER invoke a shell.
+	// Strictly execute binary directly with argv slice, minimal env, and /tmp cwd — NEVER invoke a shell.
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Env = minimalNucleiEnv()
+	cmd.Dir = "/tmp"
 	var stdout bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &stdout, max: maxNucleiOutputBytes}
 	cmd.Stderr = &limitedBuffer{buf: &bytes.Buffer{}, max: 16 * 1024}
@@ -241,9 +252,7 @@ func BuildNucleiArgs(cfg NucleiConfig, profile, targetURL string) ([]string, err
 type nucleiJSONLLine struct {
 	TemplateID string `json:"template-id"`
 	Info       struct {
-		Name           string `json:"name"`
 		Severity       string `json:"severity"`
-		Description    string `json:"description"`
 		Classification struct {
 			CVEID []string `json:"cve-id"`
 			CWEID []string `json:"cwe-id"`
@@ -254,7 +263,8 @@ type nucleiJSONLLine struct {
 	// Intentionally omit request, response, curl-command, and extracted-results.
 }
 
-func sanitizeNucleiMatchedURL(raw string) string {
+// sanitizeNucleiOrigin returns scheme://lowercase-host[:non-default-port] ONLY (no path/query/fragment).
+func sanitizeNucleiOrigin(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return ""
@@ -267,10 +277,18 @@ func sanitizeNucleiMatchedURL(raw string) string {
 	if scheme != "http" && scheme != "https" {
 		return ""
 	}
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	return parsed.String()
+	host := strings.ToLower(parsed.Hostname())
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
 }
 
 // ParseNucleiJSONL parses bounded JSONL output from Nuclei, strips raw request/response
@@ -300,8 +318,8 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 		if !nucleiTemplateIDPattern.MatchString(tplID) {
 			continue
 		}
-		matchedURL := sanitizeNucleiMatchedURL(rec.MatchedAt)
-		dedupKey := tplID + "|" + matchedURL
+		matchedOrigin := sanitizeNucleiOrigin(rec.MatchedAt)
+		dedupKey := tplID + "|" + matchedOrigin
 		if _, dup := seen[dedupKey]; dup {
 			continue
 		}
@@ -343,36 +361,31 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 			owasp = "A04:2025"
 		}
 
-		title := strings.TrimSpace(rec.Info.Name)
-		if title == "" {
-			title = "Temuan Nuclei: " + tplID
-		}
-		if len([]rune(title)) > 200 {
-			title = string([]rune(title)[:200])
-		}
-		summary := strings.TrimSpace(rec.Info.Description)
-		if summary == "" {
-			summary = "Template terkurasi Nuclei mendeteksi indikasi masalah konfigurasi atau kerentanan."
-		}
-		if len([]rune(summary)) > 500 {
-			summary = string([]rune(summary)[:500])
+		// Strictly discard free-form info.name/info.description and URL paths.
+		title := fmt.Sprintf("Temuan terkurasi Nuclei (%s)", tplID)
+		summary := "Template terkurasi Nuclei mendeteksi indikasi masalah keamanan atau konfigurasi yang perlu diperiksa."
+		recType := strings.ToLower(strings.TrimSpace(rec.Type))
+		switch recType {
+		case "http", "dns", "ssl", "network":
+		default:
+			recType = "other"
 		}
 
 		var affectedPtr *string
-		if matchedURL != "" {
-			u := matchedURL
+		if matchedOrigin != "" {
+			u := matchedOrigin
 			affectedPtr = &u
 		}
 		evMap := map[string]any{
 			"template_id": tplID,
 			"severity":    sev,
-			"type":        strings.ToLower(strings.TrimSpace(rec.Type)),
+			"type":        recType,
 		}
 		if cveID != "" {
 			evMap["cve_id"] = cveID
 		}
-		if matchedURL != "" {
-			evMap["matched_url"] = matchedURL
+		if matchedOrigin != "" {
+			evMap["origin"] = matchedOrigin
 		}
 
 		out = append(out, FindingCandidate{
@@ -413,6 +426,13 @@ func (c NucleiCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 			Status:  CheckStatusSkipped,
 			Summary: "Runner Nuclei nonaktif di server (NUCLEI_ENABLED=false).",
 			Details: marshalJSON(map[string]any{"enabled": false}),
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(c.Config.EgressPolicy), "fail_closed") {
+		return CheckResult{
+			Status:  CheckStatusError,
+			Summary: "Runner Nuclei diblokir karena kebijakan egress fail-closed belum aktif.",
+			Details: marshalJSON(map[string]any{"blocked": true}),
 		}
 	}
 	if err := ValidateNucleiAllowed(input.Asset, input.ScanRun.Profile, c.Policy); err != nil {

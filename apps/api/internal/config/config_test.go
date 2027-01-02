@@ -101,6 +101,8 @@ func TestConfigValidate(t *testing.T) {
 		{name: "invalid master key rejected", mutate: func(c *Config) { c.Crypto.MasterKey = "too-short" }, wantErr: true},
 		{name: "valid 32-byte master key accepted", mutate: func(c *Config) { c.Crypto.MasterKey = strings.Repeat("m", 32) }, wantErr: false},
 		{name: "production requires master key", mutate: func(c *Config) { c.App.Environment = "production"; c.Crypto.MasterKey = "" }, wantErr: true},
+		{name: "nuclei enabled without fail_closed egress rejected", mutate: func(c *Config) { c.Nuclei.Enabled = true; c.Nuclei.EgressPolicy = "" }, wantErr: true},
+		{name: "nuclei enabled with fail_closed egress allowed", mutate: func(c *Config) { c.Nuclei.Enabled = true; c.Nuclei.EgressPolicy = "fail_closed" }, wantErr: false},
 	}
 
 	for _, test := range tests {

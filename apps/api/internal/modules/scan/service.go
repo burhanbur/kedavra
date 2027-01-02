@@ -426,6 +426,24 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 				checkTimeout = remaining
 			}
 		}
+		if chk.Key() == CheckKeyNucleiCurated {
+			var preOK bool
+			var preFailMsg string
+			preErr := s.repo.WithinTxWithDB(ctx, func(txRepo *Repository, _ *gorm.DB) error {
+				var txErr error
+				asset, _, preOK, preFailMsg, txErr = s.ensureRunValidTx(ctx, txRepo, asset.ID, run.ID)
+				return txErr
+			})
+			if preErr != nil {
+				return preErr
+			}
+			if !preOK {
+				if preFailMsg != "" {
+					return fmt.Errorf("nuclei pre-launch authorization failed: %s: %w", preFailMsg, asynq.SkipRetry)
+				}
+				return nil
+			}
+		}
 		start := time.Now()
 		checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
 		checkCtx = safefetch.WithRedirectPolicy(checkCtx, safefetch.RedirectPolicy{SameOriginOnly: true})
