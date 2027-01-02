@@ -12,6 +12,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/ai"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/notification"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/schedule"
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
@@ -109,7 +110,20 @@ func run(logger *slog.Logger) error {
 
 	mux := asynq.NewServeMux()
 	mux.HandleFunc(jobs.ExampleType, jobs.ExampleHandler(logger))
+	notifSafeClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout:         cfg.Scanner.Timeout,
+		MaxBodyBytes:    1024 * 1024,
+		MaxRedirects:    0,
+		AllowLabTargets: cfg.Scanner.AllowLabTargets,
+		LabAllowedHosts: cfg.Scanner.LabAllowedHosts,
+		Environment:     cfg.App.Environment,
+	})
+	if err != nil {
+		return err
+	}
+	notifService := notification.NewService(db, auditService, masterCipher, nil, notification.NewSafeSender(notifSafeClient), logger)
 	mux.HandleFunc(scan.TaskScanRun, scanService.WorkerHandler())
+	mux.HandleFunc(notification.TaskNotificationDeliver, notifService.WorkerHandler())
 
 	worker := queue.NewWorker(cfg, logger)
 	if err := worker.Start(mux); err != nil {

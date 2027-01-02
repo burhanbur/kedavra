@@ -13,6 +13,7 @@ import { DashboardPage } from '@/routes/dashboard-page'
 import { FindingDetailPage } from '@/routes/finding-detail-page'
 import { FindingsPage } from '@/routes/findings-page'
 import { KeywordRulesPage } from '@/routes/keyword-rules-page'
+import { NotificationsPage } from '@/routes/notifications-page'
 import { LoginPage } from '@/routes/login-page'
 import { NotFoundPage } from '@/routes/not-found-page'
 import { RouteErrorPage } from '@/routes/route-error-page'
@@ -110,6 +111,13 @@ const keywordRulesRoute = createRoute({
   component: KeywordRulesPage,
 })
 
+const notificationsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/notifications',
+  beforeLoad: requireAuth,
+  component: NotificationsPage,
+})
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
   loginRoute,
@@ -121,6 +129,7 @@ const routeTree = rootRoute.addChildren([
   findingsRoute,
   findingDetailRoute,
   keywordRulesRoute,
+  notificationsRoute,
 ])
 
 export const router = createRouter({

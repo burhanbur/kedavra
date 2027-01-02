@@ -2070,6 +2070,89 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/notifications/channels:
+    get:
+      tags: [Notifications]
+      summary: Daftar channel notifikasi ter-mask (notifications.read)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Daftar channel masked
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [Notifications]
+      summary: Tambah channel notifikasi terenkripsi AES-256-GCM (notifications.manage)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, channel_type, min_severity, config]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                channel_type: { type: string, enum: [telegram, email, webhook] }
+                min_severity: { type: string, enum: [critical, high, medium] }
+                is_active: { type: boolean }
+                config: { type: object }
+      responses:
+        "201":
+          description: Channel berhasil dibuat (masked)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/notifications/channels/{id}:
+    patch:
+      tags: [Notifications]
+      summary: Perbarui channel notifikasi (notifications.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Channel diperbarui (masked)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    delete:
+      tags: [Notifications]
+      summary: Hapus channel notifikasi (notifications.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Channel dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/notifications/channels/{id}/test:
+    post:
+      tags: [Notifications]
+      summary: Kirim notifikasi tes (notifications.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Tes notifikasi terkirim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/notifications/deliveries:
+    get:
+      tags: [Notifications]
+      summary: Riwayat pengiriman notifikasi (notifications.read)
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Riwayat delivery
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:

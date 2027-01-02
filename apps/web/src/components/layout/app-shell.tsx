@@ -61,6 +61,12 @@ export function AppShell({ children, onLogout }: AppShellProps) {
             >
               Kamus Judol
             </Link>
+            <Link
+              className="text-slate-600 hover:text-indigo-600 [&.active]:text-indigo-600"
+              to="/notifications"
+            >
+              Notifikasi
+            </Link>
           </nav>
           <div className="flex items-center gap-3">
             <div className="hidden text-right sm:block">

@@ -18,6 +18,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/dependency"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/findingcollab"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/notification"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/report"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
@@ -165,6 +166,21 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		schedule.NewService(db, auditLogService, queueClient, scan.PolicyFromConfig(cfg), logger).WithInspector(queueClient),
 		validator,
 	)
+	notifSafeClient, notifClientErr := safefetch.NewClient(safefetch.Config{
+		Timeout:         cfg.Scanner.Timeout,
+		MaxBodyBytes:    1024 * 1024,
+		MaxRedirects:    0, // fail-closed against redirect SSRF for webhooks
+		AllowLabTargets: cfg.Scanner.AllowLabTargets,
+		LabAllowedHosts: cfg.Scanner.LabAllowedHosts,
+		Environment:     cfg.App.Environment,
+	})
+	if notifClientErr != nil {
+		return nil, fmt.Errorf("create notification safefetch client: %w", notifClientErr)
+	}
+	notificationHandler := notification.NewHandler(
+		notification.NewService(db, auditLogService, masterCipher, queueClient, notification.NewSafeSender(notifSafeClient), logger),
+		validator,
+	)
 	aiHandler := ai.NewHandler(
 		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
 		validator,
@@ -201,6 +217,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		ConfigAudit:       configAuditHandler,
 		WhiteBox:          whiteboxHandler,
 		Schedule:          scheduleHandler,
+		Notification:      notificationHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,
