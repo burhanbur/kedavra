@@ -1635,6 +1635,135 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AssetEnvelope" }
+  /api/v1/findings/{id}/comments:
+    get:
+      tags: [Findings]
+      summary: Daftar komentar temuan (findings.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar komentar temuan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [Findings]
+      summary: Tambah komentar pada temuan (findings.comment)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        "201":
+          description: Komentar berhasil dibuat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/findings/{id}/comments/{commentId}:
+    patch:
+      tags: [Findings]
+      summary: Edit komentar milik sendiri (findings.comment)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: commentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string, minLength: 1, maxLength: 4000 }
+      responses:
+        "200":
+          description: Komentar berhasil diperbarui
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    delete:
+      tags: [Findings]
+      summary: Soft delete komentar milik sendiri (findings.comment)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: commentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Komentar berhasil dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/findings/{id}/evidences:
+    get:
+      tags: [Findings]
+      summary: Daftar lampiran bukti PoC temuan tanpa storage_key (findings.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar bukti temuan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [Findings]
+      summary: Unggah bukti PoC PNG/JPEG/WebP/PDF/TXT (findings.comment)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Bukti berhasil diunggah
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/findings/{id}/evidences/{evidenceId}:
+    delete:
+      tags: [Findings]
+      summary: Hapus bukti PoC milik sendiri (findings.comment)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: evidenceId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Bukti berhasil dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/findings/{id}/evidences/{evidenceId}/download:
+    get:
+      tags: [Findings]
+      summary: Unduh bukti PoC terautentikasi sebagai attachment + nosniff (findings.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: evidenceId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Stream file bukti dengan Content-Disposition attachment dan X-Content-Type-Options nosniff
 components:
   securitySchemes:
     bearerAuth:

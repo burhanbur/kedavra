@@ -30,6 +30,12 @@ type Config struct {
 	AI        AIConfig
 	Crypto    CryptoConfig
 	Nuclei    NucleiConfig
+	Storage   StorageConfig
+}
+
+type StorageConfig struct {
+	EvidenceDir      string
+	EvidenceMaxBytes int64
 }
 
 type AppConfig struct {
@@ -216,6 +222,10 @@ func Load() (Config, error) {
 				MaxRedirects:    envInt("SCANNER_MAX_REDIRECTS", safefetch.DefaultMaxRedirects),
 			}
 		}(),
+		Storage: StorageConfig{
+			EvidenceDir:      envString("EVIDENCE_STORAGE_DIR", "./storage/finding-evidences"),
+			EvidenceMaxBytes: int64(envInt("EVIDENCE_MAX_BYTES", 2*1024*1024)),
+		},
 		Crypto: CryptoConfig{
 			MasterKey: os.Getenv("KEDAVRA_MASTER_KEY"),
 		},
@@ -269,6 +279,12 @@ func (c Config) validateApplication() []string {
 	}
 	if c.App.BodyLimit < 1 {
 		problems = append(problems, "APP_BODY_LIMIT harus lebih besar dari 0")
+	}
+	if strings.TrimSpace(c.Storage.EvidenceDir) == "" {
+		problems = append(problems, "EVIDENCE_STORAGE_DIR wajib diisi")
+	}
+	if c.Storage.EvidenceMaxBytes < 1 || c.Storage.EvidenceMaxBytes > int64(c.App.BodyLimit) {
+		problems = append(problems, "EVIDENCE_MAX_BYTES harus di antara 1 dan APP_BODY_LIMIT")
 	}
 	return problems
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/findingcollab"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
@@ -25,6 +26,7 @@ import (
 	platformqueue "github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	platformredis "github.com/bmafazi/kedavra/apps/api/internal/platform/redis"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/storage"
 	platformtoken "github.com/bmafazi/kedavra/apps/api/internal/platform/token"
 	sharedvalidation "github.com/bmafazi/kedavra/apps/api/internal/shared/validation"
 	"github.com/gofiber/fiber/v2"
@@ -101,6 +103,16 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	}
 	greyboxService := greybox.NewService(greybox.NewRepository(db), auditLogService, masterCipher)
 	greyboxHandler := greybox.NewHandler(greyboxService, validator)
+	evidenceStore, err := storage.NewLocal(cfg.Storage.EvidenceDir, cfg.Storage.EvidenceMaxBytes, findingcollab.AllowedEvidenceMIMEs)
+	if err != nil {
+		_ = redisClient.Close()
+		_ = platformdatabase.Close(db)
+		return nil, err
+	}
+	findingCollabHandler := findingcollab.NewHandler(
+		findingcollab.NewService(findingcollab.NewRepository(db), auditLogService, evidenceStore, logger),
+		validator,
+	)
 	queueClient := platformqueue.NewClient(cfg.Redis)
 	scanHandler := scan.NewHandler(
 		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger).WithGreyBoxResolver(greyboxService),
@@ -152,6 +164,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Scan:              scanHandler,
 		AI:                aiHandler,
 		Assessment:        assessmentHandler,
+		FindingCollab:     findingCollabHandler,
 		GreyBox:           greyboxHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,

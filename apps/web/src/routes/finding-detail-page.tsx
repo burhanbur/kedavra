@@ -16,6 +16,7 @@ import {
   getOptionLabel,
 } from '@/features/assets'
 import { FindingAIPanel } from '@/features/ai/components/finding-ai-panel'
+import { FindingCollabPanel } from '@/features/findings/components/finding-collab-panel'
 import {
   FindingStatusBadge,
   ModeBadge,
@@ -282,6 +283,8 @@ export function FindingDetailPage() {
             </Card>
 
             <FindingAIPanel findingId={finding.id} category={finding.category} />
+
+            <FindingCollabPanel findingId={finding.id} />
           </>
         )}
       </div>

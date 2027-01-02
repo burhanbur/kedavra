@@ -2,6 +2,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -35,7 +36,11 @@ func NewLocal(directory string, maxBytes int64, allowedTypes []string) (*Local, 
 		return nil, fmt.Errorf("invalid local storage configuration")
 	}
 	extensions := map[string]string{
-		"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "application/pdf": ".pdf",
+		"image/jpeg":      ".jpg",
+		"image/png":       ".png",
+		"image/webp":      ".webp",
+		"application/pdf": ".pdf",
+		"text/plain":      ".txt",
 	}
 	allowed := make(map[string]string, len(allowedTypes))
 	for _, contentType := range allowedTypes {
@@ -117,25 +122,59 @@ func (s *Local) detectType(source multipart.File) (string, string, error) {
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", "", apperror.Internal(fmt.Errorf("read upload: %w", err))
 	}
-	contentType := http.DetectContentType(prefix[:n])
-	extension, ok := s.allowed[contentType]
-	if !ok {
+	sample := prefix[:n]
+	if n == 0 {
+		return "", "", invalid("File wajib diisi.")
+	}
+	detected := http.DetectContentType(sample)
+	baseType := detected
+	if idx := strings.IndexByte(baseType, ';'); idx >= 0 {
+		baseType = strings.TrimSpace(baseType[:idx])
+	}
+	baseType = strings.ToLower(baseType)
+
+	extension, ok := s.allowed[baseType]
+	if !ok || !matchesMagicBytes(baseType, sample) {
 		return "", "", invalid("Jenis file tidak diizinkan.")
 	}
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return "", "", apperror.Internal(fmt.Errorf("rewind upload: %w", err))
 	}
-	return contentType, extension, nil
+	return baseType, extension, nil
+}
+
+func matchesMagicBytes(contentType string, sample []byte) bool {
+	switch contentType {
+	case "image/png":
+		return len(sample) >= 8 && bytes.Equal(sample[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A})
+	case "image/jpeg":
+		return len(sample) >= 3 && sample[0] == 0xFF && sample[1] == 0xD8 && sample[2] == 0xFF
+	case "image/webp":
+		return len(sample) >= 12 && bytes.Equal(sample[:4], []byte("RIFF")) && bytes.Equal(sample[8:12], []byte("WEBP"))
+	case "application/pdf":
+		return len(sample) >= 5 && bytes.Equal(sample[:5], []byte("%PDF-"))
+	case "text/plain":
+		if bytes.IndexByte(sample, 0) >= 0 {
+			return false
+		}
+		if bytes.HasPrefix(sample, []byte("MZ")) || bytes.HasPrefix(sample, []byte("\x7fELF")) || bytes.HasPrefix(sample, []byte("#!")) {
+			return false
+		}
+		lower := strings.ToLower(strings.TrimSpace(string(sample)))
+		for _, bad := range []string{"<!doctype", "<html", "<script", "<svg", "<?xml", "<?php", "<iframe", "<object", "<embed", "javascript:"} {
+			if strings.Contains(lower, bad) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 const invalidReferenceMessage = "Referensi file tidak valid."
 
-// Delete removes a service-generated key, for example after a database write fails.
-// Never accept a deletion key directly from a client without authorization.
-func (s *Local) Delete(ctx context.Context, key string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func (s *Local) validateKey(key string) error {
 	separator := strings.LastIndexByte(key, '.')
 	if separator < 0 {
 		return invalid(invalidReferenceMessage)
@@ -150,6 +189,41 @@ func (s *Local) Delete(ctx context.Context, key string) error {
 	}
 	if !validExtension {
 		return invalid(invalidReferenceMessage)
+	}
+	return nil
+}
+
+// Open opens a stored file confined to the storage root for authorized private download.
+func (s *Local) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.validateKey(key); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(s.directory)
+	if err != nil {
+		return nil, apperror.Internal(fmt.Errorf("open storage directory: %w", err))
+	}
+	file, err := root.Open(key)
+	_ = root.Close()
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, apperror.NotFound("File bukti tidak ditemukan.")
+		}
+		return nil, apperror.Internal(fmt.Errorf("open stored file: %w", err))
+	}
+	return file, nil
+}
+
+// Delete removes a service-generated key, for example after a database write fails.
+// Never accept a deletion key directly from a client without authorization.
+func (s *Local) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.validateKey(key); err != nil {
+		return err
 	}
 	root, err := os.OpenRoot(s.directory)
 	if err != nil {

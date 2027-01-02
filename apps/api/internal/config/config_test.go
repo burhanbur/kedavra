@@ -9,7 +9,7 @@ import (
 
 func validConfig() Config {
 	return Config{
-		App:      AppConfig{Port: 8080, BodyLimit: 1024},
+		App:      AppConfig{Port: 8080, BodyLimit: 4 * 1024 * 1024},
 		Database: DatabaseConfig{Host: "localhost", Name: "test", User: "test"},
 		Redis:    RedisConfig{Address: "localhost:6379"},
 		JWT: JWTConfig{
@@ -23,6 +23,7 @@ func validConfig() Config {
 		Scanner:   ScannerConfig{Timeout: 10 * time.Second, MaxBodyBytes: 2 * 1024 * 1024, MaxRedirects: 5},
 		AI:        AIConfig{Enabled: false, BaseURL: "http://127.0.0.1:11434", Model: "qwen4:35b", Timeout: 90 * time.Second, Concurrency: 1},
 		Nuclei:    NucleiConfig{Enabled: false, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: "/opt/kedavra/nuclei-templates", RateLimit: 5, Timeout: 90 * time.Second},
+		Storage:   StorageConfig{EvidenceDir: "./storage/finding-evidences", EvidenceMaxBytes: 2 * 1024 * 1024},
 	}
 }
 

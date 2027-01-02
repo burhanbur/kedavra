@@ -10,6 +10,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/findingcollab"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
@@ -33,6 +34,7 @@ type Routes struct {
 	Scan              *scan.Handler
 	AI                *ai.Handler
 	Assessment        *assessment.Handler
+	FindingCollab     *findingcollab.Handler
 	GreyBox           *greybox.Handler
 	RateLimit         fiber.Handler
 	Authenticate      fiber.Handler
@@ -65,6 +67,7 @@ func Register(app *fiber.App, cfg config.Config, routes Routes) {
 	scan.RegisterRoutes(api, routes.Scan, routes.Authenticate, scanPermissionMiddleware(routes.RequirePermission))
 	ai.RegisterRoutes(api, routes.AI, routes.Authenticate, aiPermissionMiddleware(routes.RequirePermission))
 	assessment.RegisterRoutes(api, routes.Assessment, routes.Authenticate, assessmentPermissionMiddleware(routes.RequirePermission))
+	findingcollab.RegisterRoutes(api, routes.FindingCollab, routes.Authenticate, findingCollabPermissionMiddleware(routes.RequirePermission))
 	greybox.RegisterRoutes(api, routes.GreyBox, routes.Authenticate, greyboxPermissionMiddleware(routes.RequirePermission))
 }
 
@@ -97,6 +100,10 @@ func aiPermissionMiddleware(require permissionMiddleware) func(string) fiber.Han
 }
 
 func assessmentPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
+	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
+}
+
+func findingCollabPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
 	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
 }
 
