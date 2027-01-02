@@ -101,3 +101,26 @@ func (h *Handler) ScanZip(c *fiber.Ctx) error {
 	}
 	return response.Success(c, http.StatusCreated, msg, res, nil)
 }
+
+func (h *Handler) AnalyzeLogs(c *fiber.Ctx) error {
+	p, ok := principal.Get(c)
+	if !ok {
+		return apperror.New(http.StatusUnauthorized, apperror.CodeUnauthorized, "Autentikasi diperlukan atau tidak valid.", nil)
+	}
+	var req LogAuditRequest
+	if err := c.BodyParser(&req); err != nil {
+		return apperror.BadRequest("Format JSON tidak valid.")
+	}
+	if details := h.validator.Struct(req); details != nil {
+		return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Data tidak valid.", details)
+	}
+	res, err := h.service.AnalyzeLogUpload(c.UserContext(), c.Params("id"), req, p.User.ID, c.IP())
+	if err != nil {
+		return err
+	}
+	msg := "Analisis log selesai; log mentah tidak pernah disimpan."
+	if res.Status == "failed" {
+		msg = "Analisis log gagal diproses; tidak ada log mentah yang disimpan."
+	}
+	return response.Success(c, http.StatusCreated, msg, res, nil)
+}

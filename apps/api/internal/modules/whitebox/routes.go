@@ -13,4 +13,5 @@ func RegisterRoutes(api fiber.Router, handler *Handler, authenticate fiber.Handl
 	scans := api.Group("/assets/:id/whitebox/scans", authenticate)
 	scans.Get("/", require("whitebox.read"), handler.ListScans)
 	scans.Post("/zip", require("whitebox.manage"), handler.ScanZip)
+	scans.Post("/logs", require("whitebox.manage"), handler.AnalyzeLogs)
 }

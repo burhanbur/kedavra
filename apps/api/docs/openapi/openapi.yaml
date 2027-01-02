@@ -1971,6 +1971,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/whitebox/scans/logs:
+    post:
+      tags: [WhiteBox]
+      summary: Analisis access log / app log redacted untuk deteksi webshell & anomali (whitebox.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input_type, content]
+              properties:
+                input_type: { type: string, enum: [access_log, app_log] }
+                filename: { type: string, maxLength: 255 }
+                content: { type: string }
+                is_client_redacted: { type: boolean }
+                persist_findings: { type: boolean }
+      responses:
+        "201":
+          description: Ringkasan anomali log (log mentah tidak disimpan)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
