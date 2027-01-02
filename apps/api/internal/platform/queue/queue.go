@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -23,17 +24,82 @@ type enqueuer interface {
 	Close() error
 }
 
-// Client dispatches JSON jobs. Construct once and inject into business services.
-type Client struct{ client enqueuer }
+// Client dispatches JSON jobs and can inspect queued task state.
+// Construct once and inject into business services.
+type Client struct {
+	client   enqueuer
+	redisOpt asynq.RedisClientOpt
+	hasRedis bool
+}
 
 func NewClient(cfg config.RedisConfig) *Client {
-	return &Client{client: asynq.NewClient(redisOptions(cfg))}
+	opt := redisOptions(cfg)
+	return &Client{
+		client:   asynq.NewClient(opt),
+		redisOpt: opt,
+		hasRedis: true,
+	}
 }
 
 // Dispatch enqueues a job with three retries and a one-minute execution timeout.
 // A nil error means queued, not completed. Never include secrets in payloads.
 func (c *Client) Dispatch(ctx context.Context, taskType string, payload any) (string, error) {
 	return c.DispatchTo(ctx, Name, taskType, payload, time.Minute)
+}
+
+// DispatchWithID enqueues a job with a caller-supplied deterministic Asynq TaskID
+// so retries or concurrent dispatchers cannot create duplicate jobs.
+func (c *Client) DispatchWithID(ctx context.Context, taskType, taskID string, payload any) (string, error) {
+	if taskType == "" {
+		return "", fmt.Errorf("job type is required")
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("encode job: %w", err)
+	}
+	opts := []asynq.Option{asynq.Queue(Name), asynq.MaxRetry(3), asynq.Timeout(time.Minute)}
+	if taskID != "" {
+		opts = append(opts, asynq.TaskID(taskID))
+	}
+	info, err := c.client.EnqueueContext(ctx, asynq.NewTask(taskType, data), opts...)
+	if err != nil {
+		if taskID != "" && errors.Is(err, asynq.ErrTaskIDConflict) {
+			return taskID, nil
+		}
+		return "", fmt.Errorf("dispatch job: %w", err)
+	}
+	return info.ID, nil
+}
+
+// HasTask checks whether a task with taskID is still pending, active, scheduled, retrying,
+// or aggregating in queueName. Returns (false, nil) only when the task is definitively absent
+// or already in a terminal queue state (archived/completed).
+func (c *Client) HasTask(_ context.Context, queueName, taskID string) (bool, error) {
+	if !c.hasRedis {
+		return false, fmt.Errorf("queue inspector is not configured")
+	}
+	if queueName == "" {
+		queueName = Name
+	}
+	if taskID == "" {
+		return false, fmt.Errorf("task ID is required")
+	}
+	inspector := asynq.NewInspector(c.redisOpt)
+	defer func() { _ = inspector.Close() }()
+
+	info, err := inspector.GetTaskInfo(queueName, taskID)
+	if err != nil {
+		if errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound) {
+			return false, nil
+		}
+		return false, fmt.Errorf("inspect task %s: %w", taskID, err)
+	}
+	switch info.State {
+	case asynq.TaskStatePending, asynq.TaskStateActive, asynq.TaskStateScheduled, asynq.TaskStateRetry, asynq.TaskStateAggregating:
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 // DispatchTo enqueues a JSON job to a specific queue with a bounded execution timeout.

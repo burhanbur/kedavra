@@ -162,7 +162,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		validator,
 	)
 	scheduleHandler := schedule.NewHandler(
-		schedule.NewService(db, auditLogService, queueClient, scan.PolicyFromConfig(cfg), logger),
+		schedule.NewService(db, auditLogService, queueClient, scan.PolicyFromConfig(cfg), logger).WithInspector(queueClient),
 		validator,
 	)
 	aiHandler := ai.NewHandler(

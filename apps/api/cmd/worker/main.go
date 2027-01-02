@@ -127,7 +127,7 @@ func run(logger *slog.Logger) error {
 	if cfg.Scheduler.Enabled {
 		qClient := queue.NewClient(cfg.Redis)
 		defer func() { _ = qClient.Close() }()
-		scheduler := schedule.NewService(db, auditService, qClient, scan.PolicyFromConfig(cfg), logger)
+		scheduler := schedule.NewService(db, auditService, qClient, scan.PolicyFromConfig(cfg), logger).WithInspector(qClient)
 		go scheduler.StartLoop(ctx, cfg.Scheduler.Interval)
 	}
 

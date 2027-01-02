@@ -10,6 +10,7 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/apperror"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -26,15 +27,31 @@ type assetRow struct {
 	ActiveScanApprovedAt *time.Time `gorm:"column:active_scan_approved_at"`
 }
 
-// StaleQueuedRunTimeout defines when a queued scan run that never started (e.g., lost
-// queue job after DB commit) is marked failed so it cannot block future schedules forever.
+// StaleQueuedRunTimeout defines the minimum age before the scheduler inspects
+// its own queued scan runs against the queue backend to confirm whether a job
+// was lost after DB commit. Age alone never marks a run failed.
 const StaleQueuedRunTimeout = 15 * time.Minute
+
+// ScheduledTaskID returns the deterministic queue task ID for a scheduler-owned scan run.
+func ScheduledTaskID(runID uuid.UUID) string {
+	return "schedule-scan:" + runID.String()
+}
+
+type idempotentDispatcher interface {
+	DispatchWithID(ctx context.Context, taskType, taskID string, payload any) (string, error)
+}
+
+// QueueInspector checks whether a scheduled scan task still exists in the queue backend.
+type QueueInspector interface {
+	HasTask(ctx context.Context, queueName, taskID string) (bool, error)
+}
 
 // Service manages per-asset scan schedules and idempotently dispatches due scan runs.
 type Service struct {
 	db               *gorm.DB
 	audit            *auditlog.Service
 	dispatcher       scan.Dispatcher
+	inspector        QueueInspector
 	policy           scan.ScanPolicy
 	logger           *slog.Logger
 	now              func() time.Time
@@ -54,6 +71,13 @@ func NewService(db *gorm.DB, audit *auditlog.Service, dispatcher scan.Dispatcher
 		now:              func() time.Time { return time.Now().UTC() },
 		staleQueuedAfter: StaleQueuedRunTimeout,
 	}
+}
+
+// WithInspector attaches a queue inspector used to verify whether aged scheduler-owned
+// queued runs have truly lost their queue job before recovering them.
+func (s *Service) WithInspector(inspector QueueInspector) *Service {
+	s.inspector = inspector
+	return s
 }
 
 func (s *Service) ListByAsset(ctx context.Context, rawAssetID string) ([]ScanSchedule, error) {
@@ -363,27 +387,54 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 				}
 			}
 
-			// Recover stale queued runs that never started so a lost job cannot block future schedules forever.
-			staleAfter := s.staleQueuedAfter
-			if staleAfter <= 0 {
-				staleAfter = StaleQueuedRunTimeout
-			}
-			staleCutoff := utcNow.Add(-staleAfter)
-			recoverRes := tx.Exec(`
-				UPDATE scan_runs
-				SET status = 'failed'::scan_run_status,
-				    error_message = 'Job scan tidak diterima worker melewati batas waktu antre.',
-				    finished_at = ?
-				WHERE asset_id = ?
-				  AND status = 'queued'::scan_run_status
-				  AND started_at IS NULL
-				  AND created_at <= ?
-			`, utcNow, sched.AssetID, staleCutoff)
-			if recoverRes.Error != nil {
-				return recoverRes.Error
-			}
-			if recoverRes.RowsAffected > 0 {
-				s.logger.Warn("recovered stale queued scan runs", "asset_id", sched.AssetID, "count", recoverRes.RowsAffected)
+			// Only inspect aged queued runs OWNED BY the scheduler (schedule_id IS NOT NULL).
+			// Manual runs and legitimate jobs still present in the queue are never modified.
+			if s.inspector != nil {
+				staleAfter := s.staleQueuedAfter
+				if staleAfter <= 0 {
+					staleAfter = StaleQueuedRunTimeout
+				}
+				staleCutoff := utcNow.Add(-staleAfter)
+				var agedRunIDs []uuid.UUID
+				if txErr := tx.Raw(`
+					SELECT id
+					FROM scan_runs
+					WHERE asset_id = ?
+					  AND schedule_id IS NOT NULL
+					  AND status = 'queued'::scan_run_status
+					  AND started_at IS NULL
+					  AND created_at <= ?
+					ORDER BY created_at ASC
+				`, sched.AssetID, staleCutoff).Scan(&agedRunIDs).Error; txErr != nil {
+					return txErr
+				}
+				for _, agedID := range agedRunIDs {
+					exists, inspErr := s.inspector.HasTask(ctx, queue.Name, ScheduledTaskID(agedID))
+					if inspErr != nil {
+						s.logger.Warn("unable to verify queued scan task; leaving run untouched", "scan_run_id", agedID, "error", inspErr)
+						continue
+					}
+					if exists {
+						// Job is still legitimately queued/active in Asynq; keep run intact.
+						continue
+					}
+					recoverRes := tx.Exec(`
+						UPDATE scan_runs
+						SET status = 'failed'::scan_run_status,
+						    error_message = 'Job scan terjadwal tidak ditemukan di antrean worker.',
+						    finished_at = ?
+						WHERE id = ?
+						  AND schedule_id IS NOT NULL
+						  AND status = 'queued'::scan_run_status
+						  AND started_at IS NULL
+					`, utcNow, agedID)
+					if recoverRes.Error != nil {
+						return recoverRes.Error
+					}
+					if recoverRes.RowsAffected > 0 {
+						s.logger.Warn("recovered orphaned scheduled scan run missing from queue", "asset_id", sched.AssetID, "scan_run_id", agedID)
+					}
+				}
 			}
 
 			// Skip cleanly if another fresh queued or running scan already exists for this asset.
@@ -450,9 +501,14 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 			continue
 		}
 
-		if _, dispErr := s.dispatcher.Dispatch(ctx, scan.TaskScanRun, scan.JobPayload{
-			ScanRunID: claimedRunID.String(),
-		}); dispErr != nil {
+		payload := scan.JobPayload{ScanRunID: claimedRunID.String()}
+		var dispErr error
+		if idDisp, ok := s.dispatcher.(idempotentDispatcher); ok {
+			_, dispErr = idDisp.DispatchWithID(ctx, scan.TaskScanRun, ScheduledTaskID(claimedRunID), payload)
+		} else {
+			_, dispErr = s.dispatcher.Dispatch(ctx, scan.TaskScanRun, payload)
+		}
+		if dispErr != nil {
 			summary.Failed++
 			s.logger.Error("schedule dispatch enqueue failed", "scan_run_id", claimedRunID, "error", dispErr)
 			if markErr := s.markRunFailedDetached(claimedRunID, "Gagal memasukkan scan terjadwal ke antrean worker."); markErr != nil {
