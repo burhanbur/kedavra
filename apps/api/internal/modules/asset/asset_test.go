@@ -47,6 +47,10 @@ func (f *fakeStore) GetByIDForUpdate(ctx context.Context, id uuid.UUID) (Asset, 
 	return f.GetByID(ctx, id)
 }
 
+func (f *fakeStore) DeactivateGreyBoxProfiles(_ context.Context, _ uuid.UUID) error {
+	return nil
+}
+
 func (f *fakeStore) ExpireActiveVerifications(_ context.Context, assetID uuid.UUID) error {
 	f.expiredCalls = append(f.expiredCalls, assetID)
 	return nil

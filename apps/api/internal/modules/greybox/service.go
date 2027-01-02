@@ -304,25 +304,29 @@ func (s *Service) ValidateUsable(ctx context.Context, assetID, profileID uuid.UU
 
 // ResolveAuthHeader decrypts the profile secret in memory only for an active grey-box scan.
 // Callers MUST never log, store, or include the returned value in errors or findings.
-func (s *Service) ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (string, string, error) {
+func (s *Service) ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (string, string, time.Time, error) {
 	if s.cipher == nil {
-		return "", "", errors.New("kunci enkripsi server belum dikonfigurasi")
+		return "", "", time.Time{}, errors.New("kunci enkripsi server belum dikonfigurasi")
 	}
 	row, err := s.repo.GetByAssetAndID(ctx, assetID, profileID)
 	if err != nil {
-		return "", "", errors.New("profil auth grey-box tidak ditemukan")
+		return "", "", time.Time{}, errors.New("profil auth grey-box tidak ditemukan")
 	}
 	if !row.IsActive {
-		return "", "", errors.New("profil auth grey-box nonaktif")
+		return "", "", time.Time{}, errors.New("profil auth grey-box nonaktif")
 	}
 	if !row.ExpiresAt.After(s.now()) {
-		return "", "", errors.New("profil auth grey-box sudah kedaluwarsa")
+		return "", "", time.Time{}, errors.New("profil auth grey-box sudah kedaluwarsa")
 	}
 	plain, err := s.cipher.Decrypt(row.SecretEncrypted)
 	if err != nil {
-		return "", "", errors.New("gagal mendekripsi profil auth grey-box")
+		return "", "", time.Time{}, errors.New("gagal mendekripsi profil auth grey-box")
 	}
-	return BuildAuthHeader(row.AuthType, plain)
+	name, val, err := BuildAuthHeader(row.AuthType, plain)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	return name, val, row.ExpiresAt.UTC(), nil
 }
 
 func BuildAuthHeader(authType, rawSecret string) (string, string, error) {

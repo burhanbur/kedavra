@@ -25,6 +25,7 @@ type store interface {
 	Update(ctx context.Context, item Asset) (Asset, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	ExpireActiveVerifications(ctx context.Context, assetID uuid.UUID) error
+	DeactivateGreyBoxProfiles(ctx context.Context, assetID uuid.UUID) error
 	WithinTx(ctx context.Context, fn func(txStore store, tx *gorm.DB) error) error
 }
 
@@ -224,6 +225,9 @@ func (s *Service) Update(ctx context.Context, rawID string, req UpdateRequest, a
 			existing.VerificationStatus = VerificationUnverified
 			existing.VerifiedAt = nil
 			if txErr := txStore.ExpireActiveVerifications(ctx, existing.ID); txErr != nil {
+				return txErr
+			}
+			if txErr := txStore.DeactivateGreyBoxProfiles(ctx, existing.ID); txErr != nil {
 				return txErr
 			}
 		}

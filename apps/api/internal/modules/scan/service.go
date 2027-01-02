@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ type auditRecorder interface {
 // GreyBoxResolver validates and resolves a temporary encrypted auth profile in memory only.
 type GreyBoxResolver interface {
 	ValidateUsable(ctx context.Context, assetID, profileID uuid.UUID) error
-	ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (headerName string, headerValue string, err error)
+	ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (headerName string, headerValue string, expiresAt time.Time, err error)
 }
 
 // Service manages HTTP scan triggers, listing, cancellation, and worker execution.
@@ -134,6 +135,11 @@ func (s *Service) Trigger(ctx context.Context, rawAssetID string, req TriggerSca
 		}
 		if policyErr := ValidateTargetAllowed(asset, req.Profile, s.policy); policyErr != nil {
 			return apperror.New(http.StatusForbidden, apperror.CodeForbidden, policyErr.Error(), nil)
+		}
+		if mode == "grey_box" {
+			if transportErr := ValidateGreyBoxTransport(asset, s.policy); transportErr != nil {
+				return apperror.New(http.StatusForbidden, apperror.CodeForbidden, transportErr.Error(), nil)
+			}
 		}
 		active, txErr := txRepo.HasActiveScanForAsset(ctx, assetID)
 		if txErr != nil {
@@ -334,19 +340,28 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		return fmt.Errorf("scan authorization failed: %s: %w", permanentFailMsg, asynq.SkipRetry)
 	}
 
+	var gbAuthID uuid.UUID
 	var gbHeaderName, gbHeaderValue string
+	var gbExpiresAt time.Time
+	var gbSecrets []string
 	if run.Mode == "grey_box" {
+		if transportErr := ValidateGreyBoxTransport(asset, s.policy); transportErr != nil {
+			s.markFailedDetached(ctx, run.ID, transportErr.Error())
+			return fmt.Errorf("greybox transport rejected: %w", asynq.SkipRetry)
+		}
 		rawAuthID, _ := ctx.Value(authProfileIDContextKey{}).(string)
-		authID, perr := uuid.Parse(strings.TrimSpace(rawAuthID))
+		var perr error
+		gbAuthID, perr = uuid.Parse(strings.TrimSpace(rawAuthID))
 		if perr != nil || s.greybox == nil {
 			s.markFailedDetached(ctx, run.ID, "Profil auth grey-box tidak tersedia atau tidak valid.")
 			return fmt.Errorf("greybox profile unavailable: %w", asynq.SkipRetry)
 		}
-		gbHeaderName, gbHeaderValue, perr = s.greybox.ResolveAuthHeader(ctx, asset.ID, authID)
+		gbHeaderName, gbHeaderValue, gbExpiresAt, perr = s.greybox.ResolveAuthHeader(ctx, asset.ID, gbAuthID)
 		if perr != nil {
 			s.markFailedDetached(ctx, run.ID, "Profil auth grey-box tidak aktif, kedaluwarsa, atau gagal didekripsi.")
 			return fmt.Errorf("greybox auth resolution failed: %w", asynq.SkipRetry)
 		}
+		gbSecrets = extractSecretCandidates(gbHeaderValue)
 	}
 
 	keywordRules, kwErr := s.repo.ListActiveKeywordRules(ctx)
@@ -385,8 +400,27 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 			return nil
 		}
 
+		checkTimeout := perCheckTimeout
+		if run.Mode == "grey_box" {
+			// Re-verify profile is still active and unexpired before every check.
+			var rerr error
+			gbHeaderName, gbHeaderValue, gbExpiresAt, rerr = s.greybox.ResolveAuthHeader(ctx, asset.ID, gbAuthID)
+			if rerr != nil {
+				s.markFailedDetached(ctx, run.ID, "Profil auth grey-box menjadi nonaktif atau kedaluwarsa saat scan berjalan.")
+				return fmt.Errorf("greybox auth expired or deactivated mid-scan: %w", asynq.SkipRetry)
+			}
+			gbSecrets = extractSecretCandidates(gbHeaderValue)
+			remaining := time.Until(gbExpiresAt)
+			if remaining <= 0 {
+				s.markFailedDetached(ctx, run.ID, "Profil auth grey-box sudah kedaluwarsa saat scan berjalan.")
+				return fmt.Errorf("greybox auth expired before check: %w", asynq.SkipRetry)
+			}
+			if remaining < checkTimeout {
+				checkTimeout = remaining
+			}
+		}
 		start := time.Now()
-		checkCtx, cancel := context.WithTimeout(ctx, perCheckTimeout)
+		checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
 		checkCtx = safefetch.WithRedirectPolicy(checkCtx, safefetch.RedirectPolicy{SameOriginOnly: true})
 		if gbHeaderName != "" && gbHeaderValue != "" {
 			checkCtx = safefetch.WithSameOriginAuthHeader(checkCtx, gbHeaderName, gbHeaderValue)
@@ -404,6 +438,9 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		durationMs := int(time.Since(start).Milliseconds())
 		if durationMs < 0 {
 			durationMs = 0
+		}
+		if len(gbSecrets) > 0 {
+			res = redactCheckResultSecrets(res, gbSecrets)
 		}
 
 		// Re-validate run status, target URL, and authorization inside a locked transaction
@@ -641,4 +678,76 @@ func mapError(err error) error {
 	default:
 		return err
 	}
+}
+
+func extractSecretCandidates(headerValue string) []string {
+	trimmed := strings.TrimSpace(headerValue)
+	if len(trimmed) < 4 {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	add := func(s string) {
+		if len(s) < 4 {
+			return
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+		}
+	}
+	add(trimmed)
+	if strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
+		add(strings.TrimSpace(trimmed[7:]))
+	}
+	// Also cover cookie values (name=val) separated by semicolons.
+	for _, part := range strings.Split(trimmed, ";") {
+		if _, val, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+			add(strings.TrimSpace(val))
+		}
+	}
+	out := make([]string, 0, len(seen)*2)
+	for s := range seen {
+		out = append(out, s)
+		if esc := url.QueryEscape(s); esc != s {
+			out = append(out, esc)
+		}
+	}
+	return out
+}
+
+func redactSecretString(input string, secrets []string) string {
+	out := input
+	for _, s := range secrets {
+		if s != "" && strings.Contains(out, s) {
+			out = strings.ReplaceAll(out, s, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+func redactSecretBytes(raw json.RawMessage, secrets []string) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	return json.RawMessage(redactSecretString(string(raw), secrets))
+}
+
+func redactCheckResultSecrets(res CheckResult, secrets []string) CheckResult {
+	res.Summary = redactSecretString(res.Summary, secrets)
+	res.Details = redactSecretBytes(res.Details, secrets)
+	for i := range res.Findings {
+		f := &res.Findings[i]
+		f.Title = redactSecretString(f.Title, secrets)
+		f.SummaryPlain = redactSecretString(f.SummaryPlain, secrets)
+		f.ImpactPlain = redactSecretString(f.ImpactPlain, secrets)
+		f.RemediationSteps = redactSecretString(f.RemediationSteps, secrets)
+		if f.AffectedURL != nil {
+			red := redactSecretString(*f.AffectedURL, secrets)
+			f.AffectedURL = &red
+		}
+		if f.Location != "" {
+			f.Location = redactSecretString(f.Location, secrets)
+		}
+		f.EvidenceRedacted = redactSecretBytes(f.EvidenceRedacted, secrets)
+	}
+	return res
 }

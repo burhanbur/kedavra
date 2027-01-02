@@ -134,6 +134,25 @@ func ValidateTargetAllowed(asset AssetTarget, profile string, policy ScanPolicy)
 	return nil
 }
 
+// ValidateGreyBoxTransport enforces HTTPS for grey-box credentials.
+// Plain HTTP is permitted solely for explicit local lab fixtures using synthetic credentials.
+func ValidateGreyBoxTransport(asset AssetTarget, policy ScanPolicy) error {
+	parsed, err := url.Parse(strings.TrimSpace(asset.BaseURL))
+	if err != nil || parsed.Host == "" {
+		return fmt.Errorf("URL target tidak valid untuk mode grey_box")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme == "https" {
+		return nil
+	}
+	if scheme == "http" && strings.EqualFold(asset.Environment, "lab") && policy.AllowLabTargets && safefetch.IsLabEnvironment(policy.Environment) {
+		if isLabTargetAllowlisted(asset.BaseURL, asset.Hostname, policy.LabAllowedHosts) {
+			return nil
+		}
+	}
+	return fmt.Errorf("mode grey_box wajib menggunakan HTTPS kecuali pada fixture lab lokal eksplisit")
+}
+
 func isLabTargetAllowlisted(baseURL, hostname string, entries []string) bool {
 	hosts, hostPorts, err := safefetch.ValidateLabHosts(entries)
 	if err != nil {

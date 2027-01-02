@@ -1309,7 +1309,7 @@ paths:
     get:
       tags: [AI]
       summary: Daftar anotasi AI untuk temuan (ai.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1326,7 +1326,7 @@ paths:
     post:
       tags: [AI]
       summary: Minta anotasi AI read-only untuk temuan (ai.analyze)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -1354,7 +1354,7 @@ paths:
     get:
       tags: [AI]
       summary: Daftar anotasi AI untuk riwayat scan (ai.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1366,7 +1366,7 @@ paths:
     post:
       tags: [AI]
       summary: Minta second-opinion anti-judol AI untuk scan (ai.analyze)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -1389,7 +1389,7 @@ paths:
     get:
       tags: [AI]
       summary: Detail hasil anotasi AI (ai.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1407,7 +1407,7 @@ paths:
     get:
       tags: [Assessments]
       summary: Daftar template checklist OWASP Top 10:2025 (assessments.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: framework, in: query, schema: { type: string, default: owasp-2025 } }
       responses:
@@ -1420,7 +1420,7 @@ paths:
     get:
       tags: [Assessments]
       summary: Daftar assessment OWASP per aset (assessments.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1432,7 +1432,7 @@ paths:
     post:
       tags: [Assessments]
       summary: Buat sesi assessment OWASP Top 10:2025 (assessments.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -1450,7 +1450,7 @@ paths:
     get:
       tags: [Assessments]
       summary: Ringkasan cakupan 10/10 OWASP Top 10:2025 per aset (assessments.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1463,7 +1463,7 @@ paths:
     get:
       tags: [Assessments]
       summary: Detail assessment dan seluruh item checklist (assessments.read)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1475,7 +1475,7 @@ paths:
     patch:
       tags: [Assessments]
       summary: Perbarui status/mode/catatan assessment (assessments.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -1492,7 +1492,7 @@ paths:
     delete:
       tags: [Assessments]
       summary: Hapus assessment (assessments.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1505,7 +1505,7 @@ paths:
     patch:
       tags: [Assessments]
       summary: Perbarui status/catatan/evidence URL item checklist (assessments.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1524,7 +1524,7 @@ paths:
     post:
       tags: [Assessments]
       summary: Promosikan item fail menjadi temuan manual (assessments.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1543,7 +1543,7 @@ paths:
     get:
       tags: [GreyBox]
       summary: Daftar metadata profil auth sementara (greybox.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -1555,7 +1555,7 @@ paths:
     post:
       tags: [GreyBox]
       summary: Buat profil auth sementara terenkripsi AES-256-GCM (greybox.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -1573,7 +1573,7 @@ paths:
     patch:
       tags: [GreyBox]
       summary: Perbarui atau rotasi secret profil auth sementara (greybox.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: profileId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1586,7 +1586,7 @@ paths:
     delete:
       tags: [GreyBox]
       summary: Hapus profil auth sementara (greybox.manage)
-      security: [{ BearerAuth: [] }]
+      security: [{ bearerAuth: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: profileId, in: path, required: true, schema: { type: string, format: uuid } }
@@ -2183,7 +2183,8 @@ components:
       required: [profile]
       properties:
         profile: { type: string, enum: [passive, safe, standard, active] }
-        mode: { type: string, enum: [black_box], default: black_box }
+        mode: { type: string, enum: [black_box, grey_box], default: black_box }
+        auth_profile_id: { type: string, format: uuid, nullable: true }
     ScanCheckData:
       type: object
       required: [id, check_key, status, duration_ms, details, created_at]

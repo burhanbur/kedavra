@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 	"strings"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/shared/pagination"
@@ -125,6 +126,21 @@ func (r *Repository) Update(ctx context.Context, item Asset) (Asset, error) {
 		return Asset{}, ErrNotFound
 	}
 	return r.GetByID(ctx, item.ID)
+}
+
+// DeactivateGreyBoxProfiles disables all active temporary grey-box auth profiles
+// when an asset target (base_url, hostname, or environment) changes.
+func (r *Repository) DeactivateGreyBoxProfiles(ctx context.Context, assetID uuid.UUID) error {
+	if err := r.db.WithContext(ctx).
+		Table("greybox_auth_profiles").
+		Where("asset_id = ? AND is_active = true", assetID).
+		Updates(map[string]any{
+			"is_active":  false,
+			"updated_at": time.Now().UTC(),
+		}).Error; err != nil {
+		return fmt.Errorf("deactivate greybox profiles: %w", err)
+	}
+	return nil
 }
 
 // ExpireActiveVerifications invalidates pending and failed verification challenges
