@@ -3,6 +3,8 @@ package whitebox
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ type SASTFinding struct {
 	Severity         string
 	OWASPCategory    string
 	FilePath         string
+	PathHash         string // SHA-256 of unredacted relative path for collision-free dedup/fingerprint.
 	LineNumber       int
 	Title            string
 	SummaryPlain     string
@@ -219,6 +222,8 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 		}
 
 		safeRel := redactSecretValues(relSlash)
+		pathSum := sha256.Sum256([]byte(relSlash))
+		pathHash := hex.EncodeToString(pathSum[:])
 		scanner := bufio.NewScanner(bytes.NewReader(data))
 		scanner.Buffer(make([]byte, 64*1024), MaxSingleFileBytes+1)
 		lineNo := 0
@@ -233,7 +238,7 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 					continue
 				}
 				if rule.pattern.MatchString(line) {
-					key := rule.code + "|" + safeRel
+					key := rule.code + "|" + pathHash
 					if _, dup := seen[key]; dup {
 						continue
 					}
@@ -244,6 +249,7 @@ func ScanDirectory(rootDir string) ([]SASTFinding, error) {
 						Severity:         rule.severity,
 						OWASPCategory:    rule.owasp,
 						FilePath:         safeRel,
+						PathHash:         pathHash,
 						LineNumber:       lineNo,
 						Title:            rule.title,
 						SummaryPlain:     rule.summary,

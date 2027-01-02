@@ -240,10 +240,10 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 	if scanDirFn == nil {
 		scanDirFn = ScanDirectory
 	}
-	attemptedPurge := false
+	workspacePurged := false
 	defer func() {
-		if !attemptedPurge {
-			_ = removeAllFn(workDir) // backup cleanup on early error returns
+		if !workspacePurged {
+			_ = removeAllFn(workDir) // backup cleanup on early returns OR failed explicit purge
 		}
 	}()
 
@@ -258,9 +258,9 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 	findings, scanErr := scanDirFn(workDir)
 
 	// Explicitly purge workspace BEFORE persisting purged_at / workspace_purged.
-	attemptedPurge = true
-	purgeErr := removeAllFn(workDir)
-	workspacePurged := purgeErr == nil
+	if purgeErr := removeAllFn(workDir); purgeErr == nil {
+		workspacePurged = true
+	}
 	now := s.now()
 	var purgedAt *time.Time
 	if workspacePurged {
@@ -323,7 +323,11 @@ func (s *Service) ScanZipUpload(ctx context.Context, assetIDRaw string, header *
 			return apperror.Internal(txErr)
 		}
 		for _, sf := range findings {
-			fpSum := sha256.Sum256([]byte(fmt.Sprintf("wb|%s|%s|%s|%d", assetID.String(), sf.RuleCode, sf.FilePath, sf.LineNumber)))
+			fpKey := sf.PathHash
+			if fpKey == "" {
+				fpKey = sf.FilePath
+			}
+			fpSum := sha256.Sum256([]byte(fmt.Sprintf("wb|%s|%s|%s|%d", assetID.String(), sf.RuleCode, fpKey, sf.LineNumber)))
 			fp := hex.EncodeToString(fpSum[:])
 			fid, _ := uuid.NewV7()
 			loc := fmt.Sprintf("%s:%d", sf.FilePath, sf.LineNumber)

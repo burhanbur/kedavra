@@ -1,6 +1,7 @@
 package whitebox
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/http/principal"
@@ -85,5 +86,18 @@ func (h *Handler) ScanZip(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return response.Success(c, http.StatusCreated, "Scan SAST & secret selesai; workspace dan ZIP langsung dihapus.", res, nil)
+	var summary struct {
+		WorkspacePurged bool `json:"workspace_purged"`
+	}
+	_ = json.Unmarshal(res.SummaryJSON, &summary)
+	msg := "Scan SAST & secret selesai; workspace dan ZIP langsung dihapus."
+	switch {
+	case res.Status == "failed" && summary.WorkspacePurged:
+		msg = "Scan SAST gagal diproses; workspace sementara telah dihapus."
+	case res.Status == "failed" && !summary.WorkspacePurged:
+		msg = "Scan SAST gagal diproses dan pembersihan workspace sementara gagal."
+	case !summary.WorkspacePurged:
+		msg = "Scan SAST & secret selesai, namun pembersihan workspace sementara gagal dan perlu diperiksa."
+	}
+	return response.Success(c, http.StatusCreated, msg, res, nil)
 }

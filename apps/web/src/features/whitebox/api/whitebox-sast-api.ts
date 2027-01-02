@@ -26,6 +26,7 @@ export interface WhiteboxScanItem {
     rejected_sensitive?: number
     workspace_purged?: boolean
   }
+  error_message?: string | null
   created_at: string
   finished_at: string | null
 }

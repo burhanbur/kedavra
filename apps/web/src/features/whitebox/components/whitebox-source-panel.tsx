@@ -66,9 +66,22 @@ export function WhiteboxSourcePanel({ assetId }: WhiteboxSourcePanelProps) {
     mutationFn: (file: File) => whiteboxSastApi.scanZip(assetId, file),
     onSuccess: (res) => {
       if (zipRef.current) zipRef.current.value = ''
-      setFeedback(
-        `Scan SAST ZIP selesai: ${res.findings_count} temuan ditemukan. Workspace & ZIP langsung dihapus.`,
-      )
+      const purged = res.summary_json?.workspace_purged !== false
+      if (res.status === 'failed') {
+        setErrorMsg(
+          purged
+            ? (res.error_message ?? 'Scan SAST gagal diproses. Workspace sementara telah dihapus.')
+            : `${res.error_message ?? 'Scan SAST gagal diproses.'} Pembersihan workspace sementara juga gagal.`,
+        )
+      } else if (!purged) {
+        setErrorMsg(
+          `Scan SAST selesai (${res.findings_count} temuan), namun pembersihan workspace sementara gagal dan perlu diperiksa.`,
+        )
+      } else {
+        setFeedback(
+          `Scan SAST ZIP selesai: ${res.findings_count} temuan ditemukan. Workspace & ZIP langsung dihapus.`,
+        )
+      }
       void queryClient.invalidateQueries({ queryKey: ['assets', assetId, 'whitebox-scans'] })
       void queryClient.invalidateQueries({ queryKey: ['findings'] })
     },
@@ -200,7 +213,7 @@ export function WhiteboxSourcePanel({ assetId }: WhiteboxSourcePanelProps) {
               Upload ZIP Source Code (SAST &amp; Secret Scan)
             </h2>
             <p className="text-xs text-slate-500">
-              Maks 50 MB terkompresi (anti Zip-Slip/symlink/Zip-Bomb). Nilai secret tidak pernah disimpan; ZIP &amp; workspace langsung dihapus.
+              Maks 50 MB terkompresi (anti Zip-Slip/symlink/Zip-Bomb). Nilai secret tidak pernah disimpan; ZIP tidak disimpan; workspace sementara dibersihkan setelah scan.
             </p>
           </div>
         </CardHeader>
@@ -237,8 +250,11 @@ export function WhiteboxSourcePanel({ assetId }: WhiteboxSourcePanelProps) {
                     {s.input_type} · {s.status} · {s.findings_count} temuan
                   </p>
                   <p className="text-slate-500">
-                    File diekstrak: {s.summary_json?.extracted_files ?? 0} · Dilewati: {s.summary_json?.skipped_files ?? 0} · Sensitif ditolak: {s.summary_json?.rejected_sensitive ?? 0} · {new Date(s.created_at).toLocaleString('id-ID')}
+                    File diekstrak: {s.summary_json?.extracted_files ?? 0} · Dilewati: {s.summary_json?.skipped_files ?? 0} · Sensitif ditolak: {s.summary_json?.rejected_sensitive ?? 0} · {s.summary_json?.workspace_purged === false ? 'Workspace belum terhapus' : 'Workspace terhapus'} · {new Date(s.created_at).toLocaleString('id-ID')}
                   </p>
+                  {s.error_message ? (
+                    <p className="mt-1 text-rose-700">{s.error_message}</p>
+                  ) : null}
                 </li>
               ))}
             </ul>

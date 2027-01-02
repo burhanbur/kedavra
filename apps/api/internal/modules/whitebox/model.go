@@ -62,19 +62,19 @@ type WhiteboxArtifact struct {
 func (WhiteboxArtifact) TableName() string { return "whitebox_artifacts" }
 
 type WhiteboxScan struct {
-	ID            uuid.UUID       `gorm:"column:id;primaryKey"`
-	AssetID       uuid.UUID       `gorm:"column:asset_id"`
-	ArtifactID    *uuid.UUID      `gorm:"column:artifact_id"`
-	RepositoryID  *uuid.UUID      `gorm:"column:repository_id"`
-	CommitSHA     *string         `gorm:"column:commit_sha"`
-	InputType     string          `gorm:"column:input_type"`
-	Status        string          `gorm:"column:status"`
-	FindingsCount int             `gorm:"column:findings_count"`
-	SummaryJSON   json.RawMessage `gorm:"column:summary_json"`
-	ErrorMessage  *string         `gorm:"column:error_message"`
-	CreatedBy     *uuid.UUID      `gorm:"column:created_by"`
-	CreatedAt     time.Time       `gorm:"column:created_at"`
-	FinishedAt    *time.Time      `gorm:"column:finished_at"`
+	ID            uuid.UUID       `gorm:"column:id;primaryKey" json:"id"`
+	AssetID       uuid.UUID       `gorm:"column:asset_id" json:"asset_id"`
+	ArtifactID    *uuid.UUID      `gorm:"column:artifact_id" json:"artifact_id"`
+	RepositoryID  *uuid.UUID      `gorm:"column:repository_id" json:"repository_id"`
+	CommitSHA     *string         `gorm:"column:commit_sha" json:"commit_sha"`
+	InputType     string          `gorm:"column:input_type" json:"input_type"`
+	Status        string          `gorm:"column:status" json:"status"`
+	FindingsCount int             `gorm:"column:findings_count" json:"findings_count"`
+	SummaryJSON   json.RawMessage `gorm:"column:summary_json" json:"summary_json"`
+	ErrorMessage  *string         `gorm:"column:error_message" json:"error_message"`
+	CreatedBy     *uuid.UUID      `gorm:"column:created_by" json:"created_by"`
+	CreatedAt     time.Time       `gorm:"column:created_at" json:"created_at"`
+	FinishedAt    *time.Time      `gorm:"column:finished_at" json:"finished_at"`
 }
 
 func (WhiteboxScan) TableName() string { return "whitebox_scans" }
