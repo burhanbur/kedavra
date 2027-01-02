@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Activity } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -24,24 +24,30 @@ export function WhiteboxLogPanel({ assetId }: WhiteboxLogPanelProps) {
   const [feedback, setFeedback] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
+  const preview = useMemo(
+    () => (rawLog.trim() ? redactLogClientSide(rawLog) : null),
+    [rawLog],
+  )
+
   const analyzeMutation = useMutation({
-    mutationFn: () => {
-      const { redacted } = redactLogClientSide(rawLog)
-      return logAuditApi.analyze(assetId, {
+    mutationFn: (redactedContent: string) =>
+      logAuditApi.analyze(assetId, {
         input_type: inputType,
         filename: inputType === 'access_log' ? 'access.log' : 'app.log',
-        content: redacted,
+        content: redactedContent,
         is_client_redacted: true,
         persist_findings: persistFindings,
-      })
-    },
+      }),
     onSuccess: (res) => {
       setResult(res)
       if (res.status === 'failed') {
+        setFeedback(null)
         setErrorMsg(res.error_message ?? 'Analisis log gagal diproses.')
       } else {
+        const anomalies = res.analysis.anomalies ?? []
+        setErrorMsg(null)
         setFeedback(
-          `Analisis selesai (${res.analysis.total_lines} baris, ${res.analysis.anomalies.length} anomali). Log mentah tidak disimpan.`,
+          `Analisis selesai (${res.analysis.total_lines} baris, ${anomalies.length} anomali). Log mentah tidak disimpan.`,
         )
       }
       if (res.persisted_count > 0) {
@@ -54,14 +60,18 @@ export function WhiteboxLogPanel({ assetId }: WhiteboxLogPanelProps) {
   function handleAnalyze() {
     setFeedback(null)
     setErrorMsg(null)
-    if (!rawLog.trim()) {
+    if (!preview) {
       setErrorMsg('Tempelkan potongan log terlebih dahulu.')
       return
     }
-    analyzeMutation.mutate()
+    if (preview.tooLarge) {
+      setErrorMsg('Ukuran log melebihi batas 5 MB. Potong log terlebih dahulu.')
+      return
+    }
+    analyzeMutation.mutate(preview.redacted)
   }
 
-  const preview = rawLog.trim() ? redactLogClientSide(rawLog) : null
+  const anomalies = result?.analysis.anomalies ?? []
 
   return (
     <div className="space-y-4">
@@ -73,7 +83,7 @@ export function WhiteboxLogPanel({ assetId }: WhiteboxLogPanelProps) {
               Log Anomaly &amp; Webshell Hunting
             </h2>
             <p className="text-xs text-slate-500">
-              Token Bearer, cookie, query password, dan email dihapus otomatis di browser sebelum dikirim. Log mentah tidak pernah disimpan di server.
+              Token Authorization, cookie, query password, kredensial URL, dan email dihapus otomatis di browser sebelum dikirim. Log mentah tidak pernah disimpan di server.
             </p>
           </div>
         </CardHeader>
@@ -101,10 +111,14 @@ export function WhiteboxLogPanel({ assetId }: WhiteboxLogPanelProps) {
               rows={7}
               value={rawLog}
               onChange={(e) => setRawLog(e.target.value)}
-              placeholder='Tempelkan potongan access log / app log (maks 5 MB)...'
+              placeholder="Tempelkan potongan access log / app log (maks 5 MB)..."
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs"
             />
-            {preview && preview.redactedCount > 0 ? (
+            {preview?.tooLarge ? (
+              <p className="text-xs text-rose-700" role="alert">
+                Ukuran log melebihi batas 5 MB. Potong log terlebih dahulu sebelum dianalisis.
+              </p>
+            ) : preview && preview.redactedCount > 0 ? (
               <p className="text-xs text-amber-800">
                 Browser akan meredaksi <strong>{preview.redactedCount}</strong> token/cookie/PII sebelum dikirim.
               </p>
@@ -119,7 +133,11 @@ export function WhiteboxLogPanel({ assetId }: WhiteboxLogPanelProps) {
             />
             Simpan anomali ke daftar Temuan website (mode white_box)
           </label>
-          <Button type="button" onClick={handleAnalyze} disabled={analyzeMutation.isPending}>
+          <Button
+            type="button"
+            onClick={handleAnalyze}
+            disabled={analyzeMutation.isPending || Boolean(preview?.tooLarge)}
+          >
             {analyzeMutation.isPending ? 'Menganalisis...' : 'Analisis Log'}
           </Button>
           {feedback ? (
@@ -135,21 +153,31 @@ export function WhiteboxLogPanel({ assetId }: WhiteboxLogPanelProps) {
         </CardContent>
       </Card>
 
-      {result ? (
+      {result && result.status === 'failed' ? (
+        <Card className="border-rose-200 bg-rose-50">
+          <CardHeader>
+            <h3 className="text-base font-semibold text-rose-900">Analisis Log Gagal</h3>
+          </CardHeader>
+          <CardContent className="space-y-1 text-xs text-rose-800">
+            <p>{result.error_message ?? 'Pembacaan log tidak dapat diselesaikan.'}</p>
+            <p>Tidak ada temuan yang disimpan karena pembacaan log tidak selesai.</p>
+          </CardContent>
+        </Card>
+      ) : result ? (
         <Card>
           <CardHeader>
             <h3 className="text-base font-semibold text-slate-950">
-              Ringkasan Analisis Log ({result.analysis.anomalies.length} anomali)
+              Ringkasan Analisis Log ({anomalies.length} anomali)
             </h3>
             <p className="text-xs text-slate-500">
               Baris: {result.analysis.total_lines} · IP Unik: {result.analysis.unique_ips} · 404: {result.analysis.status_404_count} · 5xx: {result.analysis.status_500_count} · Hit Mencurigakan: {result.analysis.suspicious_hits}
             </p>
           </CardHeader>
           <CardContent className="space-y-2">
-            {result.analysis.anomalies.length === 0 ? (
+            {anomalies.length === 0 ? (
               <p className="text-sm text-emerald-700">Tidak ada pola serangan atau anomali terdeteksi.</p>
             ) : (
-              result.analysis.anomalies.map((a) => (
+              anomalies.map((a) => (
                 <div key={a.rule_code} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
                   <p className="text-sm font-medium text-slate-900">
                     [{a.severity.toUpperCase()}] {a.title} ({a.count}x · {a.owasp_category})

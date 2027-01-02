@@ -23,30 +23,41 @@ import (
 )
 
 const (
-	MaxLogBytes      = 5 * 1024 * 1024
-	MaxLogLineBytes  = 256 * 1024
+	MaxLogBytes     = 5 * 1024 * 1024
+	MaxLogLineBytes = 256 * 1024
 )
 
 var (
-	logBearerRe      = regexp.MustCompile(`(?i)(authorization\s*[:=]\s*bearer\s+)[^\s;"',]+`)
+	// JSON / escaped-JSON header redaction (must run before plain key:value rules so trailing JSON fields stay intact)
+	logJSONAuthRe      = regexp.MustCompile(`(?i)(\\?"(?:proxy-)?authorization\\?"\s*:\s*\\?")([^"\\]*)(\\?")`)
+	logJSONCookieArrRe = regexp.MustCompile(`(?i)(\\?"(?:set-)?cookie\\?"\s*:\s*\[)[^\]]*(\])`)
+	logJSONCookieRe    = regexp.MustCompile(`(?i)(\\?"(?:set-)?cookie\\?"\s*:\s*\\?")([^"\\]*)(\\?")`)
+
+	// Plain text header / key-value redaction
+	logAuthKVRe      = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=]\s*)(?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+`)
 	logCookieRe      = regexp.MustCompile(`(?i)((?:set-)?cookie\s*[:=]\s*)[^\r\n]+`)
 	logQuerySecretRe = regexp.MustCompile(`(?i)([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)[^&\s"'#]+`)
-	logEmailRe       = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	logCredURLRe     = regexp.MustCompile(`(?i)\b(mysql|postgres|postgresql|redis|mongodb|amqp)://[^\s'"` + "`" + `]+`)
+	logHTTPCredURLRe = regexp.MustCompile(`(?i)\b(https?)://[^\s/'"` + "`" + `?#@]+@`)
+	logEmailRe       = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 
-	// Access log extraction helpers
+	// Access / app log extraction helpers
 	ipv4Re       = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	httpReqRe    = regexp.MustCompile(`"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^\s"]+)\s+HTTP/[0-9.]+"\s+(\d{3})`)
-	haproxyReqRe = regexp.MustCompile(`(\d{3})\s+\d+\s+.*"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^\s"]+)\s+HTTP/[0-9.]+"`)
+	httpReqRe    = regexp.MustCompile(`"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^\s"]+)\s+HTTP/[0-9.]+"\s+([1-5]\d{2})`)
+	haproxyReqRe = regexp.MustCompile(`\s([1-5]\d{2})\s+(?:[+-]?\d+|-)\s+.*"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^\s"]+)\s+HTTP/[0-9.]+"`)
+	morganReqRe  = regexp.MustCompile(`(?i)\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s"']+)\s+([1-5]\d{2})\b`)
+	kvPathRe     = regexp.MustCompile(`(?i)\b(?:path|request_uri|uri|url)=([^\s"',}]+)`)
+	kvStatusRe   = regexp.MustCompile(`(?i)\b(?:status|status_code|http_status)=([1-5]\d{2})\b`)
 
 	// Threat detection patterns (evaluated strictly AFTER redaction!)
-	webshellRe  = regexp.MustCompile(`(?i)(/(?:uploads|images|storage|media|files)/[^?\s]*\.php\b|/(?:shell|c99|r57|wso|alfa|b374k|uploader)\.php\b)`)
-	sqliRe      = regexp.MustCompile(`(?i)(union(?:[\s+]|%20)+(?:all(?:[\s+]|%20)+)?select|information_schema|\bsleep\s*\(|\bbenchmark\s*\(|\bor(?:[\s+]|%20)+1\s*=\s*1|\bwaitfor(?:[\s+]|%20)+delay)`)
-	traversalRe = regexp.MustCompile(`(?i)(\.\./|\.\.\\|%2e%2e%2f|%2e%2e/|\.\.%2f|/etc/passwd|wp-config\.php|/\.env\b|/\.git/)`)
-	rceRe       = regexp.MustCompile(`(?i)([?&](?:cmd|exec|command)=|base64_decode\s*\(|system\s*\(|\$\{jndi:|;\s*cat\s+|\|\s*sh\b)`)
-	loginPathRe = regexp.MustCompile(`(?i)/(?:wp-login\.php|admin/login|api/v1/auth/login|login|signin)\b`)
-	spamBotRe   = regexp.MustCompile(`(?i)(/xmlrpc\.php|/wp-json/wp/v2/users|sqlmap|nikto|acunetix|masscan|\b(?:slot|gacor|judol|togel|maxwin)\b)`)
-	appErrRe    = regexp.MustCompile(`(?i)(pdoexception|sqlstate\[|fatal error|uncaught exception|stack trace:|call to undefined)`)
+	webshellRe    = regexp.MustCompile(`(?i)(/(?:uploads|images|storage|media|files)/[^?\s]*\.php\b|/(?:shell|c99|r57|wso|alfa|b374k|uploader)\.php\b)`)
+	sqliRe        = regexp.MustCompile(`(?i)(union(?:[\s+]|%20)+(?:all(?:[\s+]|%20)+)?select|information_schema|\bsleep\s*\(|\bbenchmark\s*\(|\bor(?:[\s+]|%20)+1\s*=\s*1|\bwaitfor(?:[\s+]|%20)+delay)`)
+	traversalRe   = regexp.MustCompile(`(?i)(\.\./|\.\.\\|%2e%2e%2f|%2e%2e/|\.\.%2f|/etc/passwd|wp-config\.php|/\.env\b|/\.git/)`)
+	rceRe         = regexp.MustCompile(`(?i)([?&](?:cmd|exec|command)=|base64_decode\s*\(|system\s*\(|\$\{jndi:|;\s*cat\s+|\|\s*sh\b)`)
+	loginPathRe   = regexp.MustCompile(`(?i)/(?:wp-login\.php|admin/login|api/v1/auth/login|login|signin)\b`)
+	appAuthFailRe = regexp.MustCompile(`(?i)(failed\s+login|login\s+failed|authentication\s+failed|auth\s+failed|invalid\s+credentials|wrong\s+password|incorrect\s+password|unauthorized\s+access)`)
+	spamBotRe     = regexp.MustCompile(`(?i)(/xmlrpc\.php|/wp-json/wp/v2/users|sqlmap|nikto|acunetix|masscan|\b(?:slot|gacor|judol|togel|maxwin)\b)`)
+	appErrRe      = regexp.MustCompile(`(?i)(pdoexception|sqlstate\[|fatal error|uncaught exception|stack trace:|call to undefined)`)
 )
 
 type LogAuditRequest struct {
@@ -86,29 +97,67 @@ type LogAnalysisResult struct {
 }
 
 type LogAuditResponse struct {
-	ScanID           uuid.UUID         `json:"scan_id"`
-	Status           string            `json:"status"`
-	InputType        string            `json:"input_type"`
-	WorkspacePurged  bool              `json:"workspace_purged"`
-	AISummary        string            `json:"ai_summary,omitempty"`
-	ErrorMessage     *string           `json:"error_message"`
-	Analysis         LogAnalysisResult `json:"analysis"`
-	PersistedCount   int               `json:"persisted_count"`
+	ScanID          uuid.UUID         `json:"scan_id"`
+	Status          string            `json:"status"`
+	InputType       string            `json:"input_type"`
+	WorkspacePurged bool              `json:"workspace_purged"`
+	AISummary       string            `json:"ai_summary,omitempty"`
+	ErrorMessage    *string           `json:"error_message"`
+	Analysis        LogAnalysisResult `json:"analysis"`
+	PersistedCount  int               `json:"persisted_count"`
 }
 
-// RedactLogLine removes Bearer tokens, cookies, sensitive query params, emails,
+func emptyLogAnalysisResult() LogAnalysisResult {
+	return LogAnalysisResult{
+		TopIPs:    make([]LogCounter, 0),
+		TopPaths:  make([]LogCounter, 0),
+		Anomalies: make([]LogAnomaly, 0),
+	}
+}
+
+// RedactLogLine removes Authorization headers (plain and JSON), cookies/set-cookies
+// (plain and JSON string/array), sensitive query params, emails, DB and HTTP(S)
 // credential URLs, and AWS/GitHub secret patterns from a single log line.
 func RedactLogLine(line string) (string, int) {
 	count := 0
 	out := line
+
+	replaceJSON := func(re *regexp.Regexp) {
+		out = re.ReplaceAllStringFunc(out, func(m string) string {
+			sub := re.FindStringSubmatch(m)
+			if len(sub) != 4 {
+				return m
+			}
+			if strings.TrimSpace(sub[2]) == "[REDACTED]" {
+				return m
+			}
+			count++
+			return sub[1] + "[REDACTED]" + sub[3]
+		})
+	}
+	replaceJSON(logJSONAuthRe)
+	out = logJSONCookieArrRe.ReplaceAllStringFunc(out, func(m string) string {
+		sub := logJSONCookieArrRe.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		if strings.Contains(m, `["[REDACTED]"]`) {
+			return m
+		}
+		count++
+		return sub[1] + `"[REDACTED]"` + sub[2]
+	})
+	replaceJSON(logJSONCookieRe)
+
 	for _, re := range []struct {
 		r   *regexp.Regexp
 		rep string
 	}{
-		{logBearerRe, "${1}[REDACTED]"},
+		{logAuthKVRe, "${1}[REDACTED]"},
 		{logCookieRe, "${1}[REDACTED]"},
 		{logQuerySecretRe, "${1}[REDACTED]"},
 		{logCredURLRe, "${1}://[REDACTED]"},
+		{logHTTPCredURLRe, "${1}://[REDACTED]@"},
 		{logEmailRe, "[EMAIL]"},
 	} {
 		next := re.r.ReplaceAllString(out, re.rep)
@@ -143,8 +192,12 @@ func topCounters(m map[string]int, limit int) []LogCounter {
 }
 
 func sanitizeLogPath(raw string) string {
-	p := raw
+	p := strings.TrimSpace(raw)
+	p, _ = RedactLogLine(p)
 	if idx := strings.IndexByte(p, '?'); idx >= 0 {
+		p = p[:idx]
+	}
+	if idx := strings.IndexByte(p, '#'); idx >= 0 {
 		p = p[:idx]
 	}
 	p = redactSecretValues(p)
@@ -156,10 +209,100 @@ func sanitizeLogPath(raw string) string {
 	return p
 }
 
+func extractJSONReqFields(obj map[string]any, depth int) (reqPath string, statusCode int, ip string) {
+	if depth > 4 {
+		return "", 0, ""
+	}
+	norm := make(map[string]any, len(obj))
+	for k, v := range obj {
+		norm[strings.ToLower(k)] = v
+	}
+	pickStr := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := norm[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	pickInt := func(keys ...string) int {
+		for _, k := range keys {
+			switch v := norm[k].(type) {
+			case float64:
+				n := int(v)
+				if n >= 100 && n <= 599 {
+					return n
+				}
+			case string:
+				if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 100 && n <= 599 {
+					return n
+				}
+			}
+		}
+		return 0
+	}
+	reqPath = pickStr("path", "request_uri", "uri", "url", "target")
+	statusCode = pickInt("status", "status_code", "http_status", "statuscode")
+	ip = pickStr("ip", "client_ip", "remote_addr", "remote_ip")
+	for _, nestedKey := range []string{"req", "request", "context", "http"} {
+		if sub, ok := norm[nestedKey].(map[string]any); ok {
+			np, ns, ni := extractJSONReqFields(sub, depth+1)
+			if reqPath == "" {
+				reqPath = np
+			}
+			if statusCode == 0 {
+				statusCode = ns
+			}
+			if ip == "" {
+				ip = ni
+			}
+		}
+	}
+	if resObj, ok := norm["res"].(map[string]any); ok && statusCode == 0 {
+		_, statusCode, _ = extractJSONReqFields(resObj, depth+1)
+	}
+	return reqPath, statusCode, ip
+}
+
+func extractRequestTargetAndStatus(safeLine string, inputType string) (reqPath string, statusCode int, structuredIP string) {
+	if m := httpReqRe.FindStringSubmatch(safeLine); len(m) == 3 {
+		statusCode, _ = strconv.Atoi(m[2])
+		return m[1], statusCode, ""
+	}
+	if m := haproxyReqRe.FindStringSubmatch(safeLine); len(m) == 3 {
+		statusCode, _ = strconv.Atoi(m[1])
+		return m[2], statusCode, ""
+	}
+	// Structured JSON log (standalone or embedded context object like Laravel Monolog)
+	if idx := strings.IndexByte(safeLine, '{'); idx >= 0 {
+		var obj map[string]any
+		dec := json.NewDecoder(strings.NewReader(safeLine[idx:]))
+		if err := dec.Decode(&obj); err == nil {
+			reqPath, statusCode, structuredIP = extractJSONReqFields(obj, 0)
+			if reqPath != "" || statusCode != 0 || structuredIP != "" {
+				return reqPath, statusCode, ipv4Re.FindString(structuredIP)
+			}
+		}
+	}
+	if inputType == "app_log" {
+		if m := morganReqRe.FindStringSubmatch(safeLine); len(m) == 3 {
+			statusCode, _ = strconv.Atoi(m[2])
+			return m[1], statusCode, ""
+		}
+		if m := kvPathRe.FindStringSubmatch(safeLine); len(m) == 2 {
+			reqPath = m[1]
+		}
+		if m := kvStatusRe.FindStringSubmatch(safeLine); len(m) == 2 {
+			statusCode, _ = strconv.Atoi(m[1])
+		}
+	}
+	return reqPath, statusCode, ""
+}
+
 // AnalyzeLogs streams raw log bytes line-by-line, redacts secrets before evaluation,
 // and produces aggregate indicators without returning raw log lines.
 func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error) {
-	var res LogAnalysisResult
+	res := emptyLogAnalysisResult()
 	if len(raw) == 0 {
 		return res, "", errors.New("konten log kosong")
 	}
@@ -175,7 +318,7 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 	pathCounts := make(map[string]int)
 
 	var webshellHits, sqliHits, traversalHits, rceHits, loginFailHits, spamHits, appErrHits int
-	var hasher = sha256.New()
+	hasher := sha256.New()
 
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 32*1024), MaxLogLineBytes)
@@ -186,20 +329,15 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 		hasher.Write([]byte(safeLine))
 		hasher.Write([]byte("\n"))
 
-		ip := ""
-		if m := ipv4Re.FindString(safeLine); m != "" {
-			ip = m
-			ipCounts[ip]++
+		reqPath, statusCode, structuredIP := extractRequestTargetAndStatus(safeLine, inputType)
+		ip := structuredIP
+		if ip == "" {
+			if m := ipv4Re.FindString(safeLine); m != "" {
+				ip = m
+			}
 		}
-
-		reqPath := ""
-		statusCode := 0
-		if m := httpReqRe.FindStringSubmatch(safeLine); len(m) == 3 {
-			reqPath = m[1]
-			statusCode, _ = strconv.Atoi(m[2])
-		} else if m := haproxyReqRe.FindStringSubmatch(safeLine); len(m) == 3 {
-			statusCode, _ = strconv.Atoi(m[1])
-			reqPath = m[2]
+		if ip != "" {
+			ipCounts[ip]++
 		}
 
 		if statusCode == 404 {
@@ -209,6 +347,7 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 		}
 
 		lineSuspicious := false
+		isLoginFailureStatus := statusCode == 401 || statusCode == 403 || statusCode == 429
 		if reqPath != "" {
 			safePath := sanitizeLogPath(reqPath)
 			if webshellRe.MatchString(reqPath) {
@@ -231,12 +370,15 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 				lineSuspicious = true
 				pathCounts[safePath]++
 			}
-			if loginPathRe.MatchString(reqPath) {
+			if loginPathRe.MatchString(reqPath) && isLoginFailureStatus {
+				loginFailHits++
 				if ip != "" {
 					loginIPCounts[ip]++
 				}
-				if statusCode == 401 || statusCode == 403 || statusCode == 429 {
-					loginFailHits++
+			} else if inputType == "app_log" && appAuthFailRe.MatchString(safeLine) {
+				loginFailHits++
+				if ip != "" {
+					loginIPCounts[ip]++
 				}
 			}
 			if spamBotRe.MatchString(reqPath) || spamBotRe.MatchString(safeLine) {
@@ -244,9 +386,17 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 				lineSuspicious = true
 				pathCounts[safePath]++
 			}
-		} else if spamBotRe.MatchString(safeLine) {
-			spamHits++
-			lineSuspicious = true
+		} else {
+			if inputType == "app_log" && appAuthFailRe.MatchString(safeLine) {
+				loginFailHits++
+				if ip != "" {
+					loginIPCounts[ip]++
+				}
+			}
+			if spamBotRe.MatchString(safeLine) {
+				spamHits++
+				lineSuspicious = true
+			}
 		}
 
 		if inputType == "app_log" || appErrRe.MatchString(safeLine) {
@@ -260,7 +410,7 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return res, "", fmt.Errorf("pembacaan log tidak lengkap: %w", err)
+		return emptyLogAnalysisResult(), "", fmt.Errorf("pembacaan log tidak lengkap: %w", err)
 	}
 
 	res.UniqueIPs = len(ipCounts)
@@ -334,7 +484,7 @@ func AnalyzeLogs(raw []byte, inputType string) (LogAnalysisResult, string, error
 			OWASPCategory:    "A07:2025",
 			Count:            count,
 			Title:            "Indikasi brute-force login pada log",
-			SummaryPlain:     fmt.Sprintf("Terdeteksi pola percobaan login berulang tinggi (puncak %d hit).", count),
+			SummaryPlain:     fmt.Sprintf("Terdeteksi pola percobaan login gagal berulang tinggi (puncak %d hit).", count),
 			ImpactPlain:      "Akun admin dengan password lemah berisiko ditembus untuk defacement atau penyisipan spam.",
 			RemediationSteps: "Aktifkan rate limiting login, lockout sementara, MFA, dan pastikan password admin kuat.",
 		})
@@ -406,6 +556,7 @@ func (s *Service) AnalyzeLogUpload(ctx context.Context, assetIDRaw string, req L
 	var errMsg *string
 	if analyzeErr != nil {
 		scanStatus = "failed"
+		analysis = emptyLogAnalysisResult()
 		msg := analyzeErr.Error()
 		if len(msg) > 500 {
 			msg = msg[:500]
@@ -415,12 +566,10 @@ func (s *Service) AnalyzeLogUpload(ctx context.Context, assetIDRaw string, req L
 		contentHash = hex.EncodeToString(sum[:])
 	}
 
-	origName := "log-paste.log"
-	if strings.TrimSpace(req.Filename) != "" {
-		origName = redactSecretValues(path.Base(strings.ReplaceAll(strings.TrimSpace(req.Filename), "\\", "/")))
-		if len(origName) > 255 {
-			origName = origName[:255]
-		}
+	// Fixed artifact name — never persist caller-supplied filename metadata.
+	origName := "access.log"
+	if req.InputType == "app_log" {
+		origName = "app.log"
 	}
 
 	artifactID, _ := uuid.NewV7()

@@ -27,6 +27,30 @@ func TestRedactLogLine_ScrubsSecretsAndPII(t *testing.T) {
 	}
 }
 
+func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
+	lines := []string{
+		`{"level":"error","headers":{"authorization":"Bearer SYNTH_JSON_BEARER","proxy-authorization":"Basic SYNTH_JSON_PROXY","cookie":"sid=SYNTH_JSON_COOKIE"},"set-cookie":["s=SYNTH_SC1","t=SYNTH_SC2"],"url":"https://admin:SYNTH_HTTP_PASS@app.example.test/uploads/shell.php?token=SYNTH_QT","ip":"198.51.100.7","status":401}`,
+		`{\"authorization\":\"Bearer SYNTH_ESC_BEARER\",\"cookie\":\"c=SYNTH_ESC_COOKIE\"}`,
+		`198.51.100.8 - - "GET http://SYNTH_USER:SYNTH_PASS2@internal.example.test/admin HTTP/1.1" 200`,
+	}
+	forbidden := []string{
+		"SYNTH_JSON_BEARER", "SYNTH_JSON_PROXY", "SYNTH_JSON_COOKIE",
+		"SYNTH_SC1", "SYNTH_SC2", "SYNTH_HTTP_PASS", "SYNTH_QT",
+		"SYNTH_ESC_BEARER", "SYNTH_ESC_COOKIE", "SYNTH_USER", "SYNTH_PASS2",
+	}
+	for _, ln := range lines {
+		clean, cnt := RedactLogLine(ln)
+		if cnt == 0 {
+			t.Fatalf("expected redactions for line: %s", ln)
+		}
+		for _, f := range forbidden {
+			if strings.Contains(clean, f) {
+				t.Fatalf("secret %q leaked in %s", f, clean)
+			}
+		}
+	}
+}
+
 func TestAnalyzeLogs_DetectsWebshellAndAnomalies(t *testing.T) {
 	lines := []string{
 		`198.51.100.1 - - [02/Jan/2027:10:00:00 +0000] "GET /uploads/shell.php?cmd=id&token=SYNTH_QTOK HTTP/1.1" 200 123`,
@@ -59,6 +83,98 @@ func TestAnalyzeLogs_DetectsWebshellAndAnomalies(t *testing.T) {
 	}
 }
 
+func TestAnalyzeLogs_HAProxySignedBytesAndBruteforceAuthFailuresOnly(t *testing.T) {
+	// 12x 200 OK to /wp-login.php must NOT trigger brute-force.
+	var okLines []string
+	for i := 0; i < 12; i++ {
+		okLines = append(okLines, `Feb  6 12:14:14 gw haproxy[14389]: 198.51.100.20:33317 [06/Feb/2027:12:14:14.655] fe be/srv1 10/0/30/69/109 200 +2750 - - ---- 1/1/1/1/0 0/0 "POST /wp-login.php HTTP/1.1"`)
+	}
+	okRes, _, err := AnalyzeLogs([]byte(strings.Join(okLines, "\n")), "access_log")
+	if err != nil {
+		t.Fatalf("AnalyzeLogs okLines failed: %v", err)
+	}
+	for _, a := range okRes.Anomalies {
+		if a.RuleCode == "log_bruteforce_login" {
+			t.Fatalf("200 OK login hits must not trigger log_bruteforce_login: %+v", okRes.Anomalies)
+		}
+	}
+
+	// HAProxy with +bytes, -1, and - must detect webshell, 404, and brute-force on 401.
+	var lines []string
+	lines = append(lines,
+		`Feb  6 12:14:15 gw haproxy[14389]: 198.51.100.21:44110 [06/Feb/2027:12:14:15.100] fe be/srv1 1/0/1/1/3 200 +512 - - ---- 1/1/1/1/0 0/0 "GET https://u:SYNTH_HP_PASS@site.test/uploads/c99.php HTTP/1.1"`,
+		`Feb  6 12:14:16 gw haproxy[14389]: 198.51.100.22:44111 [06/Feb/2027:12:14:16.100] fe be/srv1 1/0/1/1/3 404 -1 - - ---- 1/1/1/1/0 0/0 "GET /not-found HTTP/1.1"`,
+		`Feb  6 12:14:17 gw haproxy[14389]: 198.51.100.23:44112 [06/Feb/2027:12:14:17.100] fe be/srv1 1/0/1/1/3 503 - - - ---- 1/1/1/1/0 0/0 "GET /boom HTTP/1.1"`,
+	)
+	for i := 0; i < 10; i++ {
+		lines = append(lines, `Feb  6 12:14:18 gw haproxy[14389]: 198.51.100.24:44113 [06/Feb/2027:12:14:18.100] fe be/srv1 1/0/1/1/3 401 +128 - - ---- 1/1/1/1/0 0/0 "POST /wp-login.php HTTP/1.1"`)
+	}
+	res, _, err := AnalyzeLogs([]byte(strings.Join(lines, "\n")), "access_log")
+	if err != nil {
+		t.Fatalf("AnalyzeLogs HAProxy failed: %v", err)
+	}
+	if res.Status404Count != 1 || res.Status500Count != 1 {
+		t.Fatalf("expected 404=1 and 5xx=1, got 404=%d 5xx=%d", res.Status404Count, res.Status500Count)
+	}
+	codes := map[string]bool{}
+	for _, a := range res.Anomalies {
+		codes[a.RuleCode] = true
+	}
+	if !codes["log_webshell_probe"] || !codes["log_bruteforce_login"] {
+		t.Fatalf("expected webshell and bruteforce anomalies, got %+v", codes)
+	}
+	b, _ := json.Marshal(res)
+	if strings.Contains(string(b), "SYNTH_HP_PASS") {
+		t.Fatalf("HTTP credential leaked into HAProxy TopPaths/summary: %s", string(b))
+	}
+}
+
+func TestAnalyzeLogs_StructuredAppLogTargets(t *testing.T) {
+	lines := []string{
+		`{"level":"error","req":{"method":"GET","url":"/uploads/alfa.php?cmd=id","ip":"198.51.100.30"},"res":{"statusCode":200},"headers":{"authorization":"Bearer SYNTH_APP_TOK"}}`,
+		`[2027-01-02 10:00:00] production.ERROR: bad query {"path":"/search?q=1+union+select+1,2","status":500,"client_ip":"198.51.100.31"}`,
+		`POST /wp-login.php 401 4.12 ms - 22`,
+	}
+	for i := 0; i < 10; i++ {
+		lines = append(lines, `{"level":"warn","path":"/login","status":401,"ip":"198.51.100.32"}`)
+	}
+	res, _, err := AnalyzeLogs([]byte(strings.Join(lines, "\n")), "app_log")
+	if err != nil {
+		t.Fatalf("AnalyzeLogs structured app_log failed: %v", err)
+	}
+	if res.Status500Count != 1 {
+		t.Fatalf("expected 5xx=1 from embedded Laravel JSON, got %d", res.Status500Count)
+	}
+	codes := map[string]bool{}
+	for _, a := range res.Anomalies {
+		codes[a.RuleCode] = true
+	}
+	for _, want := range []string{"log_webshell_probe", "log_rce_pattern", "log_sqli_pattern", "log_bruteforce_login"} {
+		if !codes[want] {
+			t.Fatalf("expected anomaly %q in structured app_log, got %+v", want, codes)
+		}
+	}
+	b, _ := json.Marshal(res)
+	if strings.Contains(string(b), "SYNTH_APP_TOK") {
+		t.Fatalf("token leaked from structured app_log: %s", string(b))
+	}
+}
+
+func TestAnalyzeLogs_OversizedLineReturnsEmptyNonNilSlices(t *testing.T) {
+	raw := "198.51.100.1 - - \"GET /uploads/shell.php HTTP/1.1\" 200 1\n" + strings.Repeat("A", MaxLogLineBytes+1024)
+	res, _, err := AnalyzeLogs([]byte(raw), "access_log")
+	if err == nil {
+		t.Fatal("expected error for line exceeding MaxLogLineBytes")
+	}
+	b, _ := json.Marshal(res)
+	if strings.Contains(string(b), ":null") {
+		t.Fatalf("failed analysis must serialize empty arrays, not null: %s", string(b))
+	}
+	if res.TotalLines != 0 || len(res.Anomalies) != 0 || len(res.TopIPs) != 0 || len(res.TopPaths) != 0 {
+		t.Fatalf("expected empty analysis on error, got %+v", res)
+	}
+}
+
 func TestLogAuditIntegration(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_DSN")
 	if dsn == "" {
@@ -85,7 +201,7 @@ func TestLogAuditIntegration(t *testing.T) {
 	svc := NewService(db, auditlog.NewService(auditlog.NewRepository(db)), cipher, nil)
 	res, err := svc.AnalyzeLogUpload(context.Background(), assetID.String(), LogAuditRequest{
 		InputType:        "access_log",
-		Filename:         "access.log",
+		Filename:         "access_SYNTH_FILENAME_SECRET.log",
 		Content:          `198.51.100.1 - - [02/Jan/2027:10:00:00 +0000] "GET /uploads/c99.php?token=SYNTH_LOG_SECRET HTTP/1.1" 200 123` + "\n",
 		IsClientRedacted: false,
 		PersistFindings:  true,
@@ -96,11 +212,45 @@ func TestLogAuditIntegration(t *testing.T) {
 	if res.Status != "completed" || !res.WorkspacePurged || res.PersistedCount == 0 {
 		t.Fatalf("unexpected log audit response: %+v", res)
 	}
-	var dbText string
+	var dbText, origName string
 	var purgedAt *string
 	_ = db.Raw(`SELECT string_agg(title || ' ' || summary_plain, ' ') FROM findings WHERE asset_id = ? AND category = 'log_anomaly'`, assetID).Scan(&dbText)
 	_ = db.Raw(`SELECT purged_at::text FROM whitebox_artifacts WHERE asset_id = ? ORDER BY created_at DESC LIMIT 1`, assetID).Scan(&purgedAt)
-	if purgedAt == nil || strings.Contains(dbText, "SYNTH_LOG_SECRET") {
-		t.Fatalf("unexpected DB persistence state: purgedAt=%v dbText=%q", purgedAt, dbText)
+	_ = db.Raw(`SELECT original_name FROM whitebox_artifacts WHERE asset_id = ? ORDER BY created_at DESC LIMIT 1`, assetID).Scan(&origName)
+	if purgedAt == nil || strings.Contains(dbText, "SYNTH_LOG_SECRET") || origName != "access.log" {
+		t.Fatalf("unexpected DB persistence state: purgedAt=%v origName=%q dbText=%q", purgedAt, origName, dbText)
+	}
+
+	// Oversized line (> 256 KiB) on a separate asset: must record status=failed, persist 0 findings, empty arrays []
+	failAssetID := uuid.New()
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Log Fail Asset', 'https://logfail.example.test', 'logfail.example.test', 'production', 'laravel', 'nginx', 'high', 'verified', ?)`,
+		failAssetID, userID).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Exec("UPDATE assets SET deleted_at = NOW() WHERE id = ?", failAssetID) })
+	failRes, err := svc.AnalyzeLogUpload(context.Background(), failAssetID.String(), LogAuditRequest{
+		InputType:        "app_log",
+		Filename:         "app_SYNTH_FAIL_NAME.log",
+		Content:          `{"path":"/uploads/shell.php","status":200}` + "\n" + strings.Repeat("B", MaxLogLineBytes+2048),
+		IsClientRedacted: false,
+		PersistFindings:  true,
+	}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("AnalyzeLogUpload oversized line returned unexpected error: %v", err)
+	}
+	if failRes.Status != "failed" || failRes.PersistedCount != 0 || failRes.ErrorMessage == nil {
+		t.Fatalf("expected failed scan with 0 persisted findings, got %+v", failRes)
+	}
+	fb, _ := json.Marshal(failRes.Analysis)
+	if strings.Contains(string(fb), ":null") {
+		t.Fatalf("failed response must not contain null arrays: %s", string(fb))
+	}
+	var failFindingCount int64
+	var failOrigName string
+	_ = db.Raw(`SELECT COUNT(*) FROM findings WHERE asset_id = ?`, failAssetID).Scan(&failFindingCount)
+	_ = db.Raw(`SELECT original_name FROM whitebox_artifacts WHERE asset_id = ? ORDER BY created_at DESC LIMIT 1`, failAssetID).Scan(&failOrigName)
+	if failFindingCount != 0 || failOrigName != "app.log" {
+		t.Fatalf("expected 0 findings and fixed original_name=app.log, got count=%d name=%q", failFindingCount, failOrigName)
 	}
 }
