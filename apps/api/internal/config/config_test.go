@@ -99,7 +99,11 @@ func TestConfigValidate(t *testing.T) {
 		{name: "invalid ai enabled flag", mutate: func(c *Config) { c.AI.enabledInvalid = true }, wantErr: true},
 		{name: "ai concurrency 3 rejected", mutate: func(c *Config) { c.AI.Concurrency = 3 }, wantErr: true},
 		{name: "ai enabled requires valid url", mutate: func(c *Config) { c.AI.Enabled = true; c.AI.BaseURL = "http://user:pw@127.0.0.1:11434" }, wantErr: true},
-		{name: "ai enabled valid local url", mutate: func(c *Config) { c.AI.Enabled = true; c.AI.BaseURL = "http://127.0.0.1:11434"; c.AI.Model = "qwen4:35b" }, wantErr: false},
+		{name: "ai enabled valid local url", mutate: func(c *Config) {
+			c.AI.Enabled = true
+			c.AI.BaseURL = "http://127.0.0.1:11434"
+			c.AI.Model = "qwen4:35b"
+		}, wantErr: false},
 		{name: "invalid master key rejected", mutate: func(c *Config) { c.Crypto.MasterKey = "too-short" }, wantErr: true},
 		{name: "valid 32-byte master key accepted", mutate: func(c *Config) { c.Crypto.MasterKey = strings.Repeat("m", 32) }, wantErr: false},
 		{name: "production requires master key", mutate: func(c *Config) { c.App.Environment = "production"; c.Crypto.MasterKey = "" }, wantErr: true},
@@ -185,6 +189,30 @@ func TestLoadRequiresExplicitAppEnvWhenLabEnabled(t *testing.T) {
 		t.Setenv("LAB_ALLOWED_HOSTS", "127.0.0.1:8090")
 		if _, err := Load(); err == nil {
 			t.Fatal("Load() must reject staging APP_ENV when ALLOW_LAB_TARGETS=true")
+		}
+	})
+}
+
+func TestConfigSMTPAllowlistPairs(t *testing.T) {
+	t.Run("bare host without port rejected", func(t *testing.T) {
+		cfg := validConfig()
+		cfg.Notification.SMTPAllowedHosts = []string{"smtp.example.test"}
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected bare SMTP host without port to be rejected")
+		}
+	})
+	t.Run("wildcard host rejected", func(t *testing.T) {
+		cfg := validConfig()
+		cfg.Notification.SMTPAllowedHosts = []string{"*.example.test:587"}
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected wildcard SMTP host to be rejected")
+		}
+	})
+	t.Run("valid host:port and ipv6 accepted", func(t *testing.T) {
+		cfg := validConfig()
+		cfg.Notification.SMTPAllowedHosts = []string{"smtp.example.test:587", "[::1]:2525"}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected valid host:port allowlist to pass, got %v", err)
 		}
 	})
 }

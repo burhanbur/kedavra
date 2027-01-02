@@ -113,6 +113,7 @@ func TestSafeSender_SMTPAllowlistAndDeadlineFixture(t *testing.T) {
 
 	var received atomic.Int32
 	var hangMode atomic.Bool
+	var dropAfterData atomic.Bool
 	var gotData atomic.Value
 	go func() {
 		for {
@@ -138,6 +139,9 @@ func TestSafeSender_SMTPAllowlistAndDeadlineFixture(t *testing.T) {
 							gotData.Store(buf.String())
 							inData = false
 							_, _ = c.Write([]byte("250 OK\r\n"))
+							if dropAfterData.Load() {
+								return
+							}
 							continue
 						}
 						buf.WriteString(line + "\n")
@@ -177,8 +181,50 @@ func TestSafeSender_SMTPAllowlistAndDeadlineFixture(t *testing.T) {
 		t.Fatalf("expected unallowlisted SMTP relay blocked before dial, err=%v received=%d", err, received.Load())
 	}
 
-	// 2. Allowlisted local fixture succeeds and strips CRLF from headers.
-	okSender := NewSafeSender(nil).WithSMTPPolicy([]string{"127.0.0.1"}, 2*time.Second)
+	// 2a. Allowed host with DISALLOWED port must be rejected BEFORE dialing.
+	allowedPair := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	otherLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = otherLn.Close() }()
+	_, otherPortStr, _ := net.SplitHostPort(otherLn.Addr().String())
+	otherPort, _ := strconv.Atoi(otherPortStr)
+	var otherReceived atomic.Int32
+	go func() {
+		for {
+			c, aErr := otherLn.Accept()
+			if aErr != nil {
+				return
+			}
+			otherReceived.Add(1)
+			_ = c.Close()
+		}
+	}()
+	okSender := NewSafeSender(nil).WithSMTPPolicy([]string{allowedPair}, 2*time.Second)
+	err = okSender.Send(context.Background(), "email", ChannelConfig{
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  otherPort,
+		FromEmail: "sec@example.test",
+		ToEmail:   "it@example.test",
+	}, BuildTestAlertMessage("WrongPort"))
+	if err == nil || otherReceived.Load() != 0 {
+		t.Fatalf("expected allowed host with disallowed port rejected before dial, err=%v received=%d", err, otherReceived.Load())
+	}
+
+	// 2b. Bare host entry without port must fail-closed.
+	bareSender := NewSafeSender(nil).WithSMTPPolicy([]string{"127.0.0.1"}, 2*time.Second)
+	err = bareSender.Send(context.Background(), "email", ChannelConfig{
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  port,
+		FromEmail: "sec@example.test",
+		ToEmail:   "it@example.test",
+	}, BuildTestAlertMessage("BareHost"))
+	if err == nil || received.Load() != 0 {
+		t.Fatalf("expected bare host allowlist without port to fail-closed before dial, err=%v received=%d", err, received.Load())
+	}
+
+	// 2c. Allowlisted local fixture host:port succeeds and strips CRLF from headers.
 	err = okSender.Send(context.Background(), "email", ChannelConfig{
 		SMTPHost:  "127.0.0.1",
 		SMTPPort:  port,
@@ -188,6 +234,19 @@ func TestSafeSender_SMTPAllowlistAndDeadlineFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected allowlisted local SMTP fixture to succeed: %v", err)
 	}
+
+	// 2d. Relay confirms DATA 250 then drops connection before QUIT -> must succeed without retry error.
+	dropAfterData.Store(true)
+	err = okSender.Send(context.Background(), "email", ChannelConfig{
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  port,
+		FromEmail: "sec@example.test",
+		ToEmail:   "it@example.test",
+	}, BuildTestAlertMessage("DropBeforeQuit"))
+	if err != nil {
+		t.Fatalf("expected nil error when relay drops connection after 250 DATA before QUIT, got: %v", err)
+	}
+	dropAfterData.Store(false)
 	rawBody, _ := gotData.Load().(string)
 	if strings.Contains(rawBody, "\r\nBcc:") || strings.Contains(rawBody, "\nBcc:") {
 		t.Fatalf("CRLF injection not stripped from SMTP headers: %q", rawBody)
@@ -356,4 +415,134 @@ func TestNotificationIntegration(t *testing.T) {
 	}
 
 	_ = svc.DeleteChannel(context.Background(), ch.ID.String(), userID, "127.0.0.1")
+}
+
+func TestProcessDelivery_SinglePoolConnAndDropBeforeQuit(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_DSN")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_DSN not set; skipping PostgreSQL integration test")
+	}
+	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force strictly 1 open DB connection to prove ProcessDelivery never deadlocks holding the advisory lock.
+	sqlDB.SetMaxOpenConns(1)
+	sqlDB.SetMaxIdleConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	// Local SMTP fixture that accepts DATA with 250 OK and immediately closes before QUIT.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	var dataAccepts atomic.Int32
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				_, _ = c.Write([]byte("220 drop-fixture ESMTP\r\n"))
+				sc := bufio.NewScanner(c)
+				inData := false
+				for sc.Scan() {
+					line := sc.Text()
+					if inData {
+						if line == "." {
+							dataAccepts.Add(1)
+							_, _ = c.Write([]byte("250 OK\r\n"))
+							return
+						}
+						continue
+					}
+					up := strings.ToUpper(line)
+					switch {
+					case strings.HasPrefix(up, "EHLO"), strings.HasPrefix(up, "HELO"):
+						_, _ = c.Write([]byte("250-drop-fixture\r\n250 OK\r\n"))
+					case strings.HasPrefix(up, "MAIL FROM"), strings.HasPrefix(up, "RCPT TO"):
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					case up == "DATA":
+						inData = true
+						_, _ = c.Write([]byte("354 End data with <CR><LF>.<CR><LF>\r\n"))
+					default:
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	relay := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	userID := uuid.New()
+	assetID := uuid.New()
+	runID := uuid.New()
+	if err := db.WithContext(ctx).Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'PoolTester', ?, ?, 'hash', true)`,
+		userID, "pl_"+userID.String()[:8], "pl_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithContext(ctx).Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Pool Asset', 'https://pool.example.test', 'pool.example.test', 'production', 'laravel', 'nginx', 'high', 'verified', ?)`,
+		assetID, userID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithContext(ctx).Exec(`INSERT INTO scan_runs (id, asset_id, mode, profile, status, target_url, critical_count, high_count, medium_count, created_by)
+		VALUES (?, ?, 'black_box', 'safe', 'completed', 'https://pool.example.test', 1, 0, 0, ?)`,
+		runID, assetID, userID).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	cipher, _ := platformcrypto.NewCipher(strings.Repeat("p", 32))
+	sender := NewSafeSender(nil).WithSMTPPolicy([]string{relay}, 2*time.Second)
+	disp := &fakeDisp{}
+	svc := NewService(db, auditlog.NewService(auditlog.NewRepository(db)), cipher, disp, sender, nil).
+		WithAllowedSMTPHosts([]string{relay})
+
+	chDrop, err := svc.CreateChannel(ctx, CreateChannelRequest{
+		Name:        "Drop Quit Email",
+		ChannelType: "email",
+		MinSeverity: "high",
+		Config: ChannelConfig{
+			SMTPHost:  "127.0.0.1",
+			SMTPPort:  port,
+			FromEmail: "sec@example.test",
+			ToEmail:   "it@example.test",
+		},
+	}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.DeleteChannel(context.Background(), chDrop.ID.String(), userID, "127.0.0.1") })
+	if n, err := svc.EnqueueForScanRun(ctx, runID); err != nil || n != 1 {
+		t.Fatalf("expected 1 enqueued delivery, got n=%d err=%v", n, err)
+	}
+	delID, _ := uuid.Parse(disp.ids[0])
+
+	if err := svc.ProcessDelivery(ctx, delID); err != nil {
+		t.Fatalf("ProcessDelivery with MaxOpenConns=1 and drop-before-QUIT failed: %v", err)
+	}
+	var status, lastErr string
+	var attempts int
+	if err := db.WithContext(ctx).Raw(`SELECT status::text, attempt_count, COALESCE(last_error,'') FROM notification_deliveries WHERE id = ?`, delID).Row().Scan(&status, &attempts, &lastErr); err != nil {
+		t.Fatal(err)
+	}
+	if status != "sent" || attempts != 1 || lastErr != "" || dataAccepts.Load() != 1 {
+		t.Fatalf("expected sent with 1 attempt and 1 DATA accept, got status=%s attempts=%d err=%q accepts=%d", status, attempts, lastErr, dataAccepts.Load())
+	}
+	// Repeating ProcessDelivery must be a no-op without re-sending.
+	if err := svc.ProcessDelivery(ctx, delID); err != nil || dataAccepts.Load() != 1 {
+		t.Fatalf("expected no re-send after sent, err=%v accepts=%d", err, dataAccepts.Load())
+	}
 }

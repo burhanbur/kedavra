@@ -42,28 +42,53 @@ func NewSafeSender(safeClient *safefetch.Client) *SafeSender {
 	}
 }
 
-// WithSMTPPolicy restricts outbound email delivery strictly to operator-allowlisted
-// SMTP relay hosts (fail-closed when empty) and bounds dial/IO duration.
-func (s *SafeSender) WithSMTPPolicy(allowedHosts []string, timeout time.Duration) *SafeSender {
-	set := make(map[string]struct{}, len(allowedHosts))
-	for _, h := range allowedHosts {
-		if trimmed := strings.ToLower(strings.TrimSpace(h)); trimmed != "" {
-			set[trimmed] = struct{}{}
+func normalizeSMTPRelayEntry(raw string) (string, bool) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(raw))
+	if err != nil {
+		return "", false
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" || strings.Contains(host, "*") {
+		return "", false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", false
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), true
+}
+
+func buildSMTPRelayAllowlist(entries []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		if key, ok := normalizeSMTPRelayEntry(entry); ok {
+			set[key] = struct{}{}
 		}
 	}
-	s.allowedSMTPHosts = set
+	return set
+}
+
+func isSMTPRelayAllowed(allowed map[string]struct{}, host string, port int) bool {
+	if len(allowed) == 0 || port < 1 || port > 65535 {
+		return false
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if host == "" || strings.Contains(host, "*") {
+		return false
+	}
+	_, ok := allowed[net.JoinHostPort(host, strconv.Itoa(port))]
+	return ok
+}
+
+// WithSMTPPolicy restricts outbound email delivery strictly to operator-allowlisted
+// SMTP relay host:port pairs (fail-closed when empty) and bounds dial/IO duration.
+func (s *SafeSender) WithSMTPPolicy(allowedRelays []string, timeout time.Duration) *SafeSender {
+	s.allowedSMTPHosts = buildSMTPRelayAllowlist(allowedRelays)
 	if timeout > 0 {
 		s.smtpTimeout = timeout
 	}
 	return s
-}
-
-func (s *SafeSender) isSMTPHostAllowed(host string) bool {
-	if len(s.allowedSMTPHosts) == 0 {
-		return false
-	}
-	_, ok := s.allowedSMTPHosts[strings.ToLower(strings.TrimSpace(host))]
-	return ok
 }
 
 func sanitizeDeliveryError(err error, cfg ChannelConfig) string {
@@ -190,8 +215,8 @@ func (s *SafeSender) sendEmail(ctx context.Context, cfg ChannelConfig, msg Alert
 	if strings.ContainsAny(cfg.FromEmail+cfg.ToEmail+cfg.SMTPHost, "\r\n") {
 		return errors.New("header atau host email tidak boleh mengandung karakter baris baru")
 	}
-	if !s.isSMTPHostAllowed(host) {
-		return errors.New("relay SMTP tidak diizinkan oleh konfigurasi SMTP_ALLOWED_HOSTS")
+	if !isSMTPRelayAllowed(s.allowedSMTPHosts, host, cfg.SMTPPort) {
+		return errors.New("relay SMTP (host:port) tidak diizinkan oleh konfigurasi SMTP_ALLOWED_HOSTS")
 	}
 
 	timeout := s.smtpTimeout
@@ -251,8 +276,7 @@ func (s *SafeSender) sendEmail(ctx context.Context, cfg ChannelConfig, msg Alert
 	if err := wc.Close(); err != nil {
 		return errors.New("gagal menyelesaikan pengiriman email")
 	}
-	if err := client.Quit(); err != nil {
-		return errors.New("gagal menutup sesi SMTP")
-	}
+	// Once the relay confirms DATA with 250 (wc.Close == nil), do not retry on QUIT failure.
+	_ = client.Quit()
 	return nil
 }

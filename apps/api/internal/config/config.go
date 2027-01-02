@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -367,6 +368,15 @@ func (c Config) validateApplication() []string {
 	}
 	if c.Notification.SMTPTimeout != 0 && (c.Notification.SMTPTimeout < time.Second || c.Notification.SMTPTimeout > 60*time.Second) {
 		problems = append(problems, "SMTP_TIMEOUT harus berada pada rentang 1s-60s")
+	}
+	for _, entry := range c.Notification.SMTPAllowedHosts {
+		host, portStr, splitErr := net.SplitHostPort(strings.TrimSpace(entry))
+		host = strings.TrimSpace(host)
+		port, portErr := strconv.Atoi(portStr)
+		if splitErr != nil || host == "" || strings.Contains(host, "*") || portErr != nil || port < 1 || port > 65535 {
+			problems = append(problems, "SMTP_ALLOWED_HOSTS harus berupa daftar pasangan host:port yang valid")
+			break
+		}
 	}
 	return problems
 }

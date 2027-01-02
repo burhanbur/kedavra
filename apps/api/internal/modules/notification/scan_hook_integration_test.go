@@ -119,9 +119,9 @@ func TestScanExecutePostCommitEnqueuesDeliveryOnce(t *testing.T) {
 	}
 	disp := &hookFakeDispatcher{}
 	notifSvc := notification.NewService(db, auditSvc, cipher, disp, nil, nil).
-		WithAllowedSMTPHosts([]string{"127.0.0.1"})
+		WithAllowedSMTPHosts([]string{"127.0.0.1:2525"})
 
-	// Also verify SMTP relay allowlist is enforced on channel creation.
+	// Also verify SMTP relay host:port allowlist is enforced on channel creation.
 	if _, smtpErr := notifSvc.CreateChannel(ctx, notification.CreateChannelRequest{
 		Name:        "Blocked Relay",
 		ChannelType: "email",
@@ -134,6 +134,19 @@ func TestScanExecutePostCommitEnqueuesDeliveryOnce(t *testing.T) {
 		},
 	}, userID, "127.0.0.1"); smtpErr == nil {
 		t.Fatal("expected unallowlisted SMTP host to be rejected on CreateChannel")
+	}
+	if _, smtpErr := notifSvc.CreateChannel(ctx, notification.CreateChannelRequest{
+		Name:        "Blocked Port",
+		ChannelType: "email",
+		MinSeverity: "high",
+		Config: notification.ChannelConfig{
+			SMTPHost:  "127.0.0.1",
+			SMTPPort:  2526,
+			FromEmail: "sec@example.test",
+			ToEmail:   "it@example.test",
+		},
+	}, userID, "127.0.0.1"); smtpErr == nil {
+		t.Fatal("expected allowed SMTP host with disallowed port to be rejected on CreateChannel")
 	}
 
 	ch, err := notifSvc.CreateChannel(ctx, notification.CreateChannelRequest{

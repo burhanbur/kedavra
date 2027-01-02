@@ -55,15 +55,9 @@ func NewService(db *gorm.DB, audit *auditlog.Service, cipher *platformcrypto.Cip
 	}
 }
 
-// WithAllowedSMTPHosts enforces the operator SMTP relay allowlist during channel create/update.
-func (s *Service) WithAllowedSMTPHosts(hosts []string) *Service {
-	set := make(map[string]struct{}, len(hosts))
-	for _, h := range hosts {
-		if trimmed := strings.ToLower(strings.TrimSpace(h)); trimmed != "" {
-			set[trimmed] = struct{}{}
-		}
-	}
-	s.allowedSMTPHosts = set
+// WithAllowedSMTPHosts enforces the operator SMTP relay host:port allowlist during channel create/update.
+func (s *Service) WithAllowedSMTPHosts(relays []string) *Service {
+	s.allowedSMTPHosts = buildSMTPRelayAllowlist(relays)
 	return s
 }
 
@@ -138,8 +132,8 @@ func (s *Service) validateChannelConfig(channelType string, cfg ChannelConfig) e
 		if len(s.allowedSMTPHosts) == 0 {
 			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Relay SMTP belum diizinkan oleh operator (SMTP_ALLOWED_HOSTS kosong).", nil)
 		}
-		if _, ok := s.allowedSMTPHosts[host]; !ok {
-			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Host relay SMTP tidak termasuk daftar SMTP_ALLOWED_HOSTS.", nil)
+		if !isSMTPRelayAllowed(s.allowedSMTPHosts, host, cfg.SMTPPort) {
+			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Pasangan host:port relay SMTP tidak termasuk daftar SMTP_ALLOWED_HOSTS.", nil)
 		}
 	case "webhook":
 		if err := ValidateWebhookURL(cfg.URL); err != nil {
@@ -519,119 +513,117 @@ func (s *Service) ProcessDelivery(ctx context.Context, deliveryID uuid.UUID) err
 		return errors.New("notification cipher or sender not configured")
 	}
 
-	sqlDB, err := s.db.DB()
-	if err != nil {
-		return err
-	}
-	conn, err := sqlDB.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-
-	lockKey := deliveryAdvisoryKey(deliveryID)
-	var acquired bool
-	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&acquired); err != nil {
-		return err
-	}
-	if !acquired {
-		// Another processor is currently sending this delivery; avoid duplicate send.
-		return nil
-	}
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey)
-	}()
-
-	var del DeliveryRecord
-	if err := s.db.WithContext(ctx).Where("id = ?", deliveryID).First(&del).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	// Pin the advisory lock and every query for this delivery attempt to a single
+	// pool connection (without holding an open DB transaction during network I/O)
+	// so pools with MaxOpenConns=1 never deadlock.
+	return s.db.WithContext(ctx).Connection(func(scopedDB *gorm.DB) error {
+		q := func() *gorm.DB {
+			return scopedDB.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
+		}
+		lockKey := deliveryAdvisoryKey(deliveryID)
+		var acquired bool
+		if err := q().Raw(`SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&acquired).Error; err != nil {
+			return err
+		}
+		if !acquired {
+			// Another processor is currently sending this delivery; avoid duplicate send.
 			return nil
 		}
-		return err
-	}
-	if del.Status == "sent" {
-		return nil
-	}
-	var ch ChannelRecord
-	if err := s.db.WithContext(ctx).Where("id = ?", del.ChannelID).First(&ch).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_ = s.failDelivery(ctx, del.ID, "Channel notifikasi sudah dihapus.")
+		defer func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = scopedDB.Session(&gorm.Session{NewDB: true}).WithContext(unlockCtx).Exec(`SELECT pg_advisory_unlock($1)`, lockKey).Error
+		}()
+
+		var del DeliveryRecord
+		if err := q().Where("id = ?", deliveryID).First(&del).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if del.Status == "sent" {
 			return nil
 		}
-		return err
-	}
-	if !ch.IsActive {
-		_ = s.failDelivery(ctx, del.ID, "Channel notifikasi dinonaktifkan sebelum pengiriman.")
-		return nil
-	}
+		var ch ChannelRecord
+		if err := q().Where("id = ?", del.ChannelID).First(&ch).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				_ = s.failDeliveryWithDB(q(), del.ID, "Channel notifikasi sudah dihapus.")
+				return nil
+			}
+			return err
+		}
+		if !ch.IsActive {
+			_ = s.failDeliveryWithDB(q(), del.ID, "Channel notifikasi dinonaktifkan sebelum pengiriman.")
+			return nil
+		}
 
-	rawCfg, err := s.cipher.Decrypt(ch.ConfigEncrypted)
-	if err != nil {
-		return s.failDelivery(ctx, del.ID, "gagal mendekripsi konfigurasi channel")
-	}
-	var cfg ChannelConfig
-	if err := json.Unmarshal([]byte(rawCfg), &cfg); err != nil {
-		return s.failDelivery(ctx, del.ID, "format konfigurasi channel tidak valid")
-	}
+		rawCfg, err := s.cipher.Decrypt(ch.ConfigEncrypted)
+		if err != nil {
+			return s.failDeliveryWithDB(q(), del.ID, "gagal mendekripsi konfigurasi channel")
+		}
+		var cfg ChannelConfig
+		if err := json.Unmarshal([]byte(rawCfg), &cfg); err != nil {
+			return s.failDeliveryWithDB(q(), del.ID, "format konfigurasi channel tidak valid")
+		}
 
-	var runMeta struct {
-		AssetName     string `gorm:"column:asset_name"`
-		Hostname      string `gorm:"column:hostname"`
-		CriticalCount int    `gorm:"column:critical_count"`
-		HighCount     int    `gorm:"column:high_count"`
-		MediumCount   int    `gorm:"column:medium_count"`
-	}
-	_ = s.db.WithContext(ctx).Raw(`
+		var runMeta struct {
+			AssetName     string `gorm:"column:asset_name"`
+			Hostname      string `gorm:"column:hostname"`
+			CriticalCount int    `gorm:"column:critical_count"`
+			HighCount     int    `gorm:"column:high_count"`
+			MediumCount   int    `gorm:"column:medium_count"`
+		}
+		_ = q().Raw(`
 		SELECT a.name AS asset_name, a.hostname, sr.critical_count, sr.high_count, sr.medium_count
 		FROM scan_runs sr
 		JOIN assets a ON a.id = sr.asset_id
 		WHERE sr.id = ? LIMIT 1
 	`, del.ScanRunID).Scan(&runMeta).Error
 
-	var judolCount int64
-	_ = s.db.WithContext(ctx).Raw(`
+		var judolCount int64
+		_ = q().Raw(`
 		SELECT COUNT(*) FROM finding_occurrences fo
 		JOIN findings f ON f.id = fo.finding_id
 		WHERE fo.scan_run_id = ? AND f.category IN ('judol', 'cloaking', 'defacement')
 	`, del.ScanRunID).Scan(&judolCount).Error
 
-	highest := "medium"
-	if runMeta.CriticalCount > 0 {
-		highest = "critical"
-	} else if runMeta.HighCount > 0 {
-		highest = "high"
-	}
-	msg := BuildPlainAlertMessage(runMeta.AssetName, runMeta.Hostname, highest, runMeta.CriticalCount, runMeta.HighCount, runMeta.MediumCount, judolCount > 0)
+		highest := "medium"
+		if runMeta.CriticalCount > 0 {
+			highest = "critical"
+		} else if runMeta.HighCount > 0 {
+			highest = "high"
+		}
+		msg := BuildPlainAlertMessage(runMeta.AssetName, runMeta.Hostname, highest, runMeta.CriticalCount, runMeta.HighCount, runMeta.MediumCount, judolCount > 0)
 
-	if err := s.db.WithContext(ctx).Model(&DeliveryRecord{}).
-		Where("id = ?", del.ID).
-		UpdateColumn("attempt_count", gorm.Expr("attempt_count + 1")).Error; err != nil {
-		return err
-	}
+		if err := q().Model(&DeliveryRecord{}).
+			Where("id = ?", del.ID).
+			UpdateColumn("attempt_count", gorm.Expr("attempt_count + 1")).Error; err != nil {
+			return err
+		}
 
-	if sendErr := s.sender.Send(ctx, ch.ChannelType, cfg, msg); sendErr != nil {
-		safeErr := sanitizeDeliveryError(sendErr, cfg)
-		_ = s.failDelivery(ctx, del.ID, safeErr)
-		return errors.New(safeErr)
-	}
+		if sendErr := s.sender.Send(ctx, ch.ChannelType, cfg, msg); sendErr != nil {
+			safeErr := sanitizeDeliveryError(sendErr, cfg)
+			_ = s.failDeliveryWithDB(q(), del.ID, safeErr)
+			return errors.New(safeErr)
+		}
 
-	now := s.now()
-	return s.db.WithContext(ctx).Model(&DeliveryRecord{}).
-		Where("id = ?", del.ID).
-		Updates(map[string]any{
-			"status":     "sent",
-			"sent_at":    now,
-			"last_error": nil,
-		}).Error
+		now := s.now()
+		return q().Model(&DeliveryRecord{}).
+			Where("id = ?", del.ID).
+			Updates(map[string]any{
+				"status":     "sent",
+				"sent_at":    now,
+				"last_error": nil,
+			}).Error
+	})
 }
 
-func (s *Service) failDelivery(ctx context.Context, delID uuid.UUID, msg string) error {
+func (s *Service) failDeliveryWithDB(db *gorm.DB, delID uuid.UUID, msg string) error {
 	if len(msg) > 300 {
 		msg = msg[:300]
 	}
-	return s.db.WithContext(ctx).Model(&DeliveryRecord{}).
+	return db.Model(&DeliveryRecord{}).
 		Where("id = ?", delID).
 		Updates(map[string]any{
 			"status":     "failed",
