@@ -165,6 +165,45 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		t.Fatalf("expected log_webshell_probe after inline Cookie redaction, got %+v", msgRes.Anomalies)
 	}
 
+	// Regression: odd literal \" inside JSON message and second cookie after already-[REDACTED] cookie.
+	oddQuoteJSON := `{"msg":"size 10\" Cookie: sid=SYNTH_ODD_Q","path":"/uploads/odd-quote.php","status":500}`
+	oddQuotePrefixed := `LOG {"msg":"size 10\" Cookie: sid=SYNTH_ODD_PRE","path":"/uploads/odd-pre.php","status":500}`
+	secondCookieJSON := `{"a":"Cookie: [REDACTED]","b":"Cookie: sid=SYNTH_SECOND_CK","path":"/uploads/second-ck.php","status":500}`
+	secondCookiePrefixed := `LOG {"a":"Cookie: [REDACTED]","b":"Cookie: sid=SYNTH_SECOND_PRE","path":"/uploads/second-pre.php","status":500}`
+	for _, tc := range []struct {
+		raw     string
+		secret  string
+		prefixed bool
+	}{
+		{oddQuoteJSON, "SYNTH_ODD_Q", false},
+		{oddQuotePrefixed, "SYNTH_ODD_PRE", true},
+		{secondCookieJSON, "SYNTH_SECOND_CK", false},
+		{secondCookiePrefixed, "SYNTH_SECOND_PRE", true},
+	} {
+		s1, c1 := RedactLogLine(tc.raw)
+		if c1 == 0 || strings.Contains(s1, tc.secret) {
+			t.Fatalf("secret %q leaked or unredacted (c1=%d): %s", tc.secret, c1, s1)
+		}
+		jsonPart := s1
+		if tc.prefixed {
+			idx := strings.IndexByte(s1, '{')
+			if idx < 0 {
+				t.Fatalf("JSON payload lost after redaction: %s", s1)
+			}
+			jsonPart = s1[idx:]
+		}
+		if !json.Valid([]byte(jsonPart)) {
+			t.Fatalf("JSON corrupted after redaction: %s", s1)
+		}
+		if !strings.Contains(jsonPart, `"status":500`) || !strings.Contains(jsonPart, `/uploads/`) {
+			t.Fatalf("path/status lost after redaction: %s", s1)
+		}
+		s2, c2 := RedactLogLine(s1)
+		if s2 != s1 || c2 != 0 {
+			t.Fatalf("redaction not idempotent (c2=%d): %s vs %s", c2, s1, s2)
+		}
+	}
+
 	// Cross-stage analysis test: feed Unicode + quoted-secret JSON lines directly through AnalyzeLogs.
 	// Set-Cookie redacted, path/status preserved, expected anomalies detected.
 	preRedacted1, _ := RedactLogLine(jsonLines[0])

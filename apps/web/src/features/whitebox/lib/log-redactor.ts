@@ -301,8 +301,8 @@ function redactEmailsLinear(input: string): { output: string; count: number } {
   return { output: out + input.slice(lastEmitted), count }
 }
 
-// Updates quote nesting state across line[from..to):
-// 0 = outside quotes, 1 = inside plain `"..."`, 2 = inside escaped `\"...\"` nested in plain `"..."`.
+// Tracks plain double-quote state strictly as binary (0 = outside, 1 = inside)
+// so odd literal `\"` escapes inside a message are never mistaken for nested escaped JSON.
 function advanceQuoteMode(line: string, from: number, to: number, startMode: number): number {
   let mode = startMode
   let p = from
@@ -311,13 +311,8 @@ function advanceQuoteMode(line: string, from: number, to: number, startMode: num
       let bs = 0
       while (p + bs < to && line.charCodeAt(p + bs) === 92) bs++
       if (p + bs < to && line.charCodeAt(p + bs) === 34) {
-        if (mode === 1) {
-          mode = bs % 2 === 1 ? 2 : 0
-        } else if (mode === 2) {
-          if (bs % 4 === 1) mode = 1
-          else if (bs % 2 === 0) mode = 0
-        } else if (bs % 2 === 0) {
-          mode = 1
+        if (bs % 2 === 0) {
+          mode = mode === 0 ? 1 : 0
         }
         p += bs + 1
         continue
@@ -333,12 +328,14 @@ function advanceQuoteMode(line: string, from: number, to: number, startMode: num
   return mode
 }
 
-// Redacts plain Cookie/Set-Cookie occurrences per line while preserving enclosing JSON/escaped-JSON
-// string delimiters so subsequent fields (like path/status) remain intact.
+// Redacts plain Cookie/Set-Cookie occurrences per line while preserving enclosing string
+// delimiters and advancing scanPos independently of cursor so already-[REDACTED] cookies
+// never invert quote state for later cookies.
 function redactPlainCookiesInLine(line: string): { output: string; count: number } {
   const keyRe = /(?:set-)?cookie\s*[:=]\s*/gi
   let out = ''
   let cursor = 0
+  let scanPos = 0
   let mode = 0
   let count = 0
   let m: RegExpExecArray | null
@@ -346,18 +343,12 @@ function redactPlainCookiesInLine(line: string): { output: string; count: number
   while ((m = keyRe.exec(line)) !== null) {
     const mStart = m.index
     const mEnd = mStart + m[0].length
-    if (mStart < cursor) continue
-    mode = advanceQuoteMode(line, cursor, mStart, mode)
+    if (mStart < scanPos) continue
+    mode = advanceQuoteMode(line, scanPos, mStart, mode)
     let valEnd = line.length
     let delimFound = false
     if (mode === 1) {
       const scanned = scanJsonStringEnd(line, mEnd, false)
-      if (scanned.found) {
-        valEnd = scanned.end
-        delimFound = true
-      }
-    } else if (mode === 2) {
-      const scanned = scanJsonStringEnd(line, mEnd, true)
       if (scanned.found) {
         valEnd = scanned.end
         delimFound = true
@@ -369,6 +360,7 @@ function redactPlainCookiesInLine(line: string): { output: string; count: number
       cursor = valEnd
       count++
     }
+    scanPos = valEnd
     if (!delimFound) break
     keyRe.lastIndex = valEnd
   }
@@ -377,20 +369,28 @@ function redactPlainCookiesInLine(line: string): { output: string; count: number
   return { output: out + line.slice(cursor), count }
 }
 
-export function redactLogClientSide(raw: string): LogRedactionResult {
-  if (raw.length > MAX_LOG_BYTES || textEncoder.encode(raw).byteLength > MAX_LOG_BYTES) {
-    return { redacted: '', redactedCount: 0, tooLarge: true }
-  }
+const SENSITIVE_KEY_SET = new Set<string>(SENSITIVE_JSON_HEADERS)
 
-  const lines = raw.replace(/\r\n/g, '\n').split('\n')
-  let redactedCount = 0
-  for (let idx = 0; idx < lines.length; idx++) {
-    const jsonRes = redactJSONHeadersLinear(lines[idx] ?? '')
-    const cookieRes = redactPlainCookiesInLine(jsonRes.output)
-    lines[idx] = cookieRes.output
-    redactedCount += jsonRes.count + cookieRes.count
+function tryParseJsonObject(s: string): Record<string, unknown> | null {
+  const trimmed = s.trim()
+  if (trimmed.length < 2 || trimmed.charCodeAt(0) !== 123 || trimmed.charCodeAt(trimmed.length - 1) !== 125) {
+    return null
   }
-  let out = lines.join('\n')
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function redactTextSecretsOnly(text: string): { output: string; count: number } {
+  const cookieRes = redactPlainCookiesInLine(text)
+  let out = cookieRes.output
+  let redactedCount = cookieRes.count
 
   const kvRules: Array<[RegExp, string]> = [
     [/((?:proxy-)?authorization\s*[:=]\s*)((?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+)/gi, ''],
@@ -423,5 +423,81 @@ export function redactLogClientSide(raw: string): LogRedactionResult {
   out = emailRes.output
   redactedCount += emailRes.count
 
-  return { redacted: out, redactedCount, tooLarge: false }
+  return { output: out, count: redactedCount }
+}
+
+function redactJsonValue(value: unknown, depth: number): { value: unknown; count: number } {
+  if (depth > 6) return { value, count: 0 }
+  if (Array.isArray(value)) {
+    let count = 0
+    const next = value.map((item) => {
+      const res = redactJsonValue(item, depth + 1)
+      count += res.count
+      return res.value
+    })
+    return { value: next, count }
+  }
+  if (value !== null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    let count = 0
+    const next: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(obj)) {
+      if (SENSITIVE_KEY_SET.has(k.toLowerCase())) {
+        if (typeof v === 'string' && v !== '[REDACTED]') {
+          next[k] = '[REDACTED]'
+          count++
+          continue
+        }
+        if (Array.isArray(v) && !(v.length === 1 && v[0] === '[REDACTED]')) {
+          next[k] = ['[REDACTED]']
+          count++
+          continue
+        }
+        next[k] = v
+        continue
+      }
+      const res = redactJsonValue(v, depth + 1)
+      next[k] = res.value
+      count += res.count
+    }
+    return { value: next, count }
+  }
+  if (typeof value === 'string') {
+    const inner = tryParseJsonObject(value)
+    if (inner !== null) {
+      const res = redactJsonValue(inner, depth + 1)
+      if (res.count === 0) return { value, count: 0 }
+      return { value: JSON.stringify(res.value), count: res.count }
+    }
+    const res = redactTextSecretsOnly(value)
+    return { value: res.output, count: res.count }
+  }
+  return { value, count: 0 }
+}
+
+export function redactLogClientSide(raw: string): LogRedactionResult {
+  if (raw.length > MAX_LOG_BYTES || textEncoder.encode(raw).byteLength > MAX_LOG_BYTES) {
+    return { redacted: '', redactedCount: 0, tooLarge: true }
+  }
+
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  let redactedCount = 0
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx] ?? ''
+    const parsedObj = tryParseJsonObject(line)
+    if (parsedObj !== null) {
+      const res = redactJsonValue(parsedObj, 0)
+      if (res.count > 0) {
+        lines[idx] = JSON.stringify(res.value)
+        redactedCount += res.count
+      }
+      continue
+    }
+    const jsonRes = redactJSONHeadersLinear(line)
+    const textRes = redactTextSecretsOnly(jsonRes.output)
+    lines[idx] = textRes.output
+    redactedCount += jsonRes.count + textRes.count
+  }
+
+  return { redacted: lines.join('\n'), redactedCount, tooLarge: false }
 }

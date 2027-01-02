@@ -178,6 +178,48 @@ describe('WhiteboxLogPanel & log-redactor', () => {
     expect(trailingDot.redactedCount).toBe(2)
   })
 
+  it('handles odd literal quote inside JSON message and second cookie after already-redacted cookie', () => {
+    const cases = [
+      {
+        raw: '{"msg":"size 10\\" Cookie: sid=SYNTH_ODD_Q","path":"/uploads/odd-quote.php","status":500}',
+        secret: 'SYNTH_ODD_Q',
+        path: '/uploads/odd-quote.php',
+        prefixed: false,
+      },
+      {
+        raw: 'LOG {"msg":"size 10\\" Cookie: sid=SYNTH_ODD_PRE","path":"/uploads/odd-pre.php","status":500}',
+        secret: 'SYNTH_ODD_PRE',
+        path: '/uploads/odd-pre.php',
+        prefixed: true,
+      },
+      {
+        raw: '{"a":"Cookie: [REDACTED]","b":"Cookie: sid=SYNTH_SECOND_CK","path":"/uploads/second-ck.php","status":500}',
+        secret: 'SYNTH_SECOND_CK',
+        path: '/uploads/second-ck.php',
+        prefixed: false,
+      },
+      {
+        raw: 'LOG {"a":"Cookie: [REDACTED]","b":"Cookie: sid=SYNTH_SECOND_PRE","path":"/uploads/second-pre.php","status":500}',
+        secret: 'SYNTH_SECOND_PRE',
+        path: '/uploads/second-pre.php',
+        prefixed: true,
+      },
+    ]
+
+    for (const tc of cases) {
+      const s1 = redactLogClientSide(tc.raw)
+      expect(s1.redactedCount).toBeGreaterThan(0)
+      expect(s1.redacted).not.toContain(tc.secret)
+      const jsonPart = tc.prefixed ? s1.redacted.slice(s1.redacted.indexOf('{')) : s1.redacted
+      const parsed = JSON.parse(jsonPart) as { path: string; status: number }
+      expect(parsed.path).toBe(tc.path)
+      expect(parsed.status).toBe(500)
+      const s2 = redactLogClientSide(s1.redacted)
+      expect(s2.redacted).toBe(s1.redacted)
+      expect(s2.redactedCount).toBe(0)
+    }
+  })
+
   it('renders failed scan result as error and never as a clean scan', async () => {
     analyzeSpy.mockResolvedValue({
       scan_id: 'l-fail',
