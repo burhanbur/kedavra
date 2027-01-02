@@ -24,8 +24,8 @@ func TestTechFingerprintPersistenceAndAPIIntegration(t *testing.T) {
 	ctx := context.Background()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Server", "nginx/1.20.1")
-		w.Header().Set("X-Powered-By", "PHP/7.4.33")
+		w.Header().Set("Server", "nginx/1.20.1-SYNTH_NGINX_SUFFIX_99")
+		w.Header().Set("X-Powered-By", "PHP/8.2.28-SYNTH_PHP_SUFFIX_88")
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte(`<html><head><meta name="generator" content="WordPress 6.2.1"></head></html>`))
 	}))
@@ -99,5 +99,33 @@ func TestTechFingerprintPersistenceAndAPIIntegration(t *testing.T) {
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"is_eol":true`) || !strings.Contains(string(body), `"WordPress"`) {
 		t.Fatalf("unexpected technologies API response: status=%d body=%s", resp.StatusCode, string(body))
+	}
+	if strings.Contains(string(body), "SYNTH_NGINX_SUFFIX_99") || strings.Contains(string(body), "SYNTH_PHP_SUFFIX_88") {
+		t.Fatalf("synthetic version suffix leaked into API response: %s", string(body))
+	}
+	var dbVersions string
+	_ = db.Raw(`SELECT COALESCE(string_agg(version, ' '), '') FROM asset_technologies WHERE asset_id = ?`, assetID).Scan(&dbVersions)
+	if strings.Contains(dbVersions, "SYNTH_") {
+		t.Fatalf("synthetic suffix leaked into DB versions: %q", dbVersions)
+	}
+
+	// Out-of-order upsert must NOT move last_seen_at backward or modify first_seen_at.
+	repo := NewRepository(db)
+	older := firstSeen1.Add(-2 * time.Hour)
+	origLast := row.LastSeen
+	if err := repo.UpsertAssetTechnologies(ctx, assetID, []DetectedTechnology{{
+		Name: "PHP", Version: "8.2.28", Category: "language", Confidence: "high",
+	}}, older); err != nil {
+		t.Fatalf("out-of-order upsert failed: %v", err)
+	}
+	var after struct {
+		FirstSeen time.Time
+		LastSeen  time.Time
+	}
+	if err := db.Raw(`SELECT first_seen_at AS first_seen, last_seen_at AS last_seen FROM asset_technologies WHERE asset_id = ? AND name = 'PHP' AND version = '8.2.28'`, assetID).Scan(&after).Error; err != nil {
+		t.Fatalf("query PHP after out-of-order upsert: %v", err)
+	}
+	if !after.FirstSeen.Equal(firstSeen1) || !after.LastSeen.Equal(origLast) {
+		t.Fatalf("out-of-order upsert mutated timestamps: got %+v, want first=%v last=%v", after, firstSeen1, origLast)
 	}
 }

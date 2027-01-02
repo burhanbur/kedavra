@@ -53,13 +53,13 @@ type AssetTechnologyResponse struct {
 }
 
 var (
-	versionTokenPattern = regexp.MustCompile(`^[0-9][0-9A-Za-z.\-_]{0,30}$`)
-	serverNginxRe       = regexp.MustCompile(`(?i)\bnginx(?:/([0-9][0-9A-Za-z.\-_]{0,20}))?`)
-	serverApacheRe      = regexp.MustCompile(`(?i)\bapache(?:/([0-9][0-9A-Za-z.\-_]{0,20}))?`)
-	serverIISRe         = regexp.MustCompile(`(?i)\bmicrosoft-iis(?:/([0-9][0-9A-Za-z.\-_]{0,20}))?`)
-	poweredPHPRe        = regexp.MustCompile(`(?i)\bphp(?:/([0-9][0-9A-Za-z.\-_]{0,20}))?`)
-	genWordPressRe      = regexp.MustCompile(`(?i)\bwordpress\s+([0-9][0-9A-Za-z.\-_]{0,20})`)
-	genOJSRe            = regexp.MustCompile(`(?i)\bopen journal systems\s+([0-9][0-9A-Za-z.\-_]{0,20})`)
+	versionTokenPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){0,3}$`)
+	serverNginxRe       = regexp.MustCompile(`(?i)\bnginx(?:/([0-9]+(?:\.[0-9]+){0,3}))?`)
+	serverApacheRe      = regexp.MustCompile(`(?i)\bapache(?:/([0-9]+(?:\.[0-9]+){0,3}))?`)
+	serverIISRe         = regexp.MustCompile(`(?i)\bmicrosoft-iis(?:/([0-9]+(?:\.[0-9]+){0,3}))?`)
+	poweredPHPRe        = regexp.MustCompile(`(?i)\bphp(?:/([0-9]+(?:\.[0-9]+){0,3}))?`)
+	genWordPressRe      = regexp.MustCompile(`(?i)\bwordpress\s+([0-9]+(?:\.[0-9]+){0,3})`)
+	genOJSRe            = regexp.MustCompile(`(?i)\bopen journal systems\s+([0-9]+(?:\.[0-9]+){0,3})`)
 )
 
 // TechFingerprintCheck passively inspects headers, cookie names (in-memory only),
@@ -300,8 +300,8 @@ func EvaluateStackEOL(name, version string) (bool, string) {
 	case "codeigniter 3":
 		return true, "CodeIgniter 3 sudah mencapai akhir masa dukungan (EOL). Pertimbangkan migrasi ke CodeIgniter 4, Laravel terbaru, atau Go Fiber."
 	case "php":
-		if hasVer && (maj < 8 || (maj == 8 && min < 2)) {
-			return true, fmt.Sprintf("PHP %s sudah berakhir masa dukungan keamanan (EOL). Upgrade ke PHP 8.2+.", version)
+		if hasVer && (maj < 8 || (maj == 8 && min < 3)) {
+			return true, fmt.Sprintf("PHP %s sudah berakhir masa dukungan keamanan (EOL). Upgrade ke PHP 8.3+ atau 8.4.", version)
 		}
 	case "wordpress":
 		if hasVer && (maj < 6 || (maj == 6 && min < 5)) {
@@ -339,7 +339,7 @@ func (r *Repository) UpsertAssetTechnologies(ctx context.Context, assetID uuid.U
 			ON CONFLICT (asset_id, name, version) DO UPDATE SET
 				category = EXCLUDED.category,
 				confidence = EXCLUDED.confidence,
-				last_seen_at = EXCLUDED.last_seen_at`,
+				last_seen_at = GREATEST(asset_technologies.last_seen_at, EXCLUDED.last_seen_at)`,
 			id, assetID, tech.Name, tech.Version, tech.Category, tech.Confidence, now, now,
 		).Error; err != nil {
 			return fmt.Errorf("upsert asset technology %s: %w", tech.Name, err)

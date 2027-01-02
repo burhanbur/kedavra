@@ -658,14 +658,15 @@ Table asset_technologies {
   id uuid [pk]
   asset_id uuid [not null]
   name varchar(120) [not null]
-  version varchar(80)
+  version varchar(80) [not null, default: '']
   category varchar(80) [not null, note: 'server, framework, cms, language, cdn']
   confidence varchar(30) [not null, default: 'medium']
   first_seen_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
   last_seen_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
 
   indexes {
-    (asset_id, name, version) [unique, name: 'asset_technologies_unique_idx']
+    (asset_id, name, version) [unique, name: 'asset_technologies_unique_uk']
+    (asset_id, last_seen_at) [name: 'asset_technologies_asset_idx']
   }
 }
 

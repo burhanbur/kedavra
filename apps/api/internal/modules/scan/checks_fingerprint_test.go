@@ -60,4 +60,29 @@ func TestDetectTechnologiesFromResponseAndEOL(t *testing.T) {
 	if !ojsMap["Open Journal Systems (OJS)"].IsEOL || ojsMap["Open Journal Systems (OJS)"].Version != "3.2.1.4" {
 		t.Fatalf("unexpected OJS detection: %+v", ojsMap["Open Journal Systems (OJS)"])
 	}
+
+	// Numeric-only version extraction must strip arbitrary synthetic suffixes.
+	suffixHeaders := http.Header{
+		"Server":       []string{"nginx/1.26.2-SYNTH_NGINX_MARKER"},
+		"X-Powered-By": []string{"PHP/8.2.28-SYNTH_PHP_MARKER"},
+	}
+	suffixFound := DetectTechnologiesFromResponse(suffixHeaders, nil)
+	suffixMap := map[string]DetectedTechnology{}
+	for _, tech := range suffixFound {
+		suffixMap[tech.Name] = tech
+	}
+	if suffixMap["Nginx"].Version != "1.26.2" || suffixMap["PHP"].Version != "8.2.28" {
+		t.Fatalf("expected strictly numeric versions, got %+v", suffixMap)
+	}
+	if sanitizeVersion("8.2.28-SYNTH") != "" || sanitizeVersion("1.2-beta") != "" {
+		t.Fatal("sanitizeVersion must reject non-numeric suffixes")
+	}
+
+	// PHP 8.2 vs 8.3 EOL boundary.
+	if isEOL, reason := EvaluateStackEOL("PHP", "8.2.28"); !isEOL || reason == "" {
+		t.Fatalf("expected PHP 8.2.28 to be EOL, got %v %q", isEOL, reason)
+	}
+	if isEOL, _ := EvaluateStackEOL("PHP", "8.3.15"); isEOL {
+		t.Fatal("expected PHP 8.3.15 to be supported (not EOL)")
+	}
 }
