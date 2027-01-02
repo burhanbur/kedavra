@@ -257,20 +257,38 @@ func (r *Repository) UpsertManualFinding(ctx context.Context, asmt Assessment, t
 	impact := "Kontrol keamanan kategori " + tpl.OWASPCategory + " belum terpenuhi berdasarkan verifikasi manual terpandu."
 	category := findingCategoryForOWASP(tpl.OWASPCategory)
 
-	if err := r.db.WithContext(ctx).Exec(`
+	var insertedRow struct {
+		ID uuid.UUID
+	}
+	if err := r.db.WithContext(ctx).Raw(`
 		INSERT INTO findings (
 			id, asset_id, fingerprint, rule_code, category, severity, status, source, detection_mode,
 			title, summary_plain, impact_plain, remediation_steps, owasp_category, affected_url,
 			occurrence_count, first_seen_at, last_seen_at, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?::finding_category, ?::severity_level, 'open'::finding_status, 'manual'::finding_source, ?::assessment_mode,
-			?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+			?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+		ON CONFLICT (asset_id, fingerprint) DO NOTHING
+		RETURNING id`,
 		findingID, asmt.AssetID, fp, "owasp_manual_"+tpl.ItemCode, category, tpl.DefaultSeverity, asmt.Mode,
 		tpl.Title, summary, impact, tpl.RemediationHint, tpl.OWASPCategory, item.EvidenceURL,
 		now, now, now, now,
-	).Error; err != nil {
+	).Scan(&insertedRow).Error; err != nil {
 		return uuid.Nil, false, fmt.Errorf("insert manual finding: %w", err)
 	}
-	return findingID, true, nil
+	if insertedRow.ID != uuid.Nil {
+		return insertedRow.ID, true, nil
+	}
+	// Concurrent promotion inserted the same (asset_id, fingerprint); reuse its finding id.
+	var conflictRow struct {
+		ID uuid.UUID
+	}
+	if err := r.db.WithContext(ctx).Raw(`SELECT id FROM findings WHERE asset_id = ? AND fingerprint = ?`, asmt.AssetID, fp).Scan(&conflictRow).Error; err != nil {
+		return uuid.Nil, false, fmt.Errorf("lookup conflicting manual finding: %w", err)
+	}
+	if conflictRow.ID == uuid.Nil {
+		return uuid.Nil, false, fmt.Errorf("manual finding conflict could not be resolved")
+	}
+	return conflictRow.ID, false, nil
 }
 
 func (r *Repository) ComputeOWASPCoverage(ctx context.Context, assetID uuid.UUID, specificAssessmentID *uuid.UUID) (OWASPCoverageSummary, error) {
@@ -347,6 +365,24 @@ func (r *Repository) ComputeOWASPCoverage(ctx context.Context, assetID uuid.UUID
 	}
 
 	hasScan := scanCount > 0
+	latestCheckStatus := make(map[string]string)
+	if hasScan {
+		var checkRows []struct {
+			CheckKey string
+			Status   string
+		}
+		if err := r.db.WithContext(ctx).Raw(`
+			SELECT DISTINCT ON (sc.check_key) sc.check_key, sc.status::text AS status
+			FROM scan_checks sc
+			JOIN scan_runs sr ON sr.id = sc.scan_run_id
+			WHERE sr.asset_id = ? AND sr.status = 'completed'
+			ORDER BY sc.check_key, COALESCE(sr.finished_at, sr.created_at) DESC, sc.created_at DESC, sc.id DESC`, assetID).Scan(&checkRows).Error; err != nil {
+			return OWASPCoverageSummary{}, fmt.Errorf("load latest scan checks: %w", err)
+		}
+		for _, cr := range checkRows {
+			latestCheckStatus[cr.CheckKey] = cr.Status
+		}
+	}
 	categories := make([]OWASPCategoryCoverage, 0, len(owaspCategories))
 	notStartedTotal := 0
 	covered := 0
@@ -355,6 +391,14 @@ func (r *Repository) ComputeOWASPCoverage(ctx context.Context, assetID uuid.UUID
 		cc := itemByCat[cat.Code]
 		openCnt := openByCat[cat.Code]
 		notStartedTotal += cc.notStarted
+
+		hasCompletedAutoCheck := false
+		for _, key := range cat.AutoCheckKeys {
+			switch latestCheckStatus[key] {
+			case "passed", "warning", "failed":
+				hasCompletedAutoCheck = true
+			}
+		}
 
 		status := CoverageNotChecked
 		switch {
@@ -365,7 +409,7 @@ func (r *Repository) ComputeOWASPCoverage(ctx context.Context, assetID uuid.UUID
 		case cc.total > 0 && cc.notStarted == 0 && (cc.pass > 0 || cc.na == cc.total):
 			status = CoverageManualVerified
 			covered++
-		case hasScan && cat.HasAutoChecks:
+		case hasCompletedAutoCheck:
 			status = CoverageAutomated
 			covered++
 		}

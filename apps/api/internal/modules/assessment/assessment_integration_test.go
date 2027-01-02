@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
@@ -156,3 +157,158 @@ func TestAssessmentCRUDPromoteAndCoverageIntegration(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestAutomatedCoverageRequiresActualNonSkippedNonErrorChecksIntegration(t *testing.T) {
+	db := openIsolatedTestDB(t)
+	ctx := context.Background()
+	repo := NewRepository(db)
+	svc := NewService(repo, auditlog.NewService(auditlog.NewRepository(db)))
+
+	userID := uuid.New()
+	assetID := uuid.New()
+	runID := uuid.New()
+	if err := db.Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'Cov Tester', ?, ?, 'hash', true)`,
+		userID, "cov_"+userID.String()[:8], "cov_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Cov Asset', 'https://cov.example.test', 'cov.example.test', 'staging', 'laravel', 'nginx', 'medium', 'verified', ?)`,
+		assetID, userID).Error; err != nil {
+		t.Fatalf("seed asset: %v", err)
+	}
+	// Completed scan with NO relevant scan_checks must NOT mark categories as automated.
+	if err := db.Exec(`INSERT INTO scan_runs (id, asset_id, profile, status, target_url, created_by, finished_at) VALUES (?, ?, 'safe', 'completed', 'https://cov.example.test', ?, NOW())`,
+		runID, assetID, userID).Error; err != nil {
+		t.Fatalf("seed scan_run: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO scan_checks (id, scan_run_id, check_key, status) VALUES (?, ?, 'reachability', 'passed')`,
+		uuid.New(), runID).Error; err != nil {
+		t.Fatalf("seed reachability check: %v", err)
+	}
+
+	covEmpty, err := svc.GetAssetCoverage(ctx, assetID.String())
+	if err != nil {
+		t.Fatalf("GetAssetCoverage empty failed: %v", err)
+	}
+	for _, cat := range covEmpty.Categories {
+		if cat.CoverageStatus == CoverageAutomated {
+			t.Fatalf("category %s must NOT be automated when no relevant check ran", cat.Code)
+		}
+	}
+
+	// Add skipped tls_cert (A04), error verbose_errors (A10), and passed sri_integrity (A08).
+	for _, chk := range []struct {
+		key    string
+		status string
+	}{
+		{"tls_cert", "skipped"},
+		{"verbose_errors", "error"},
+		{"sri_integrity", "passed"},
+	} {
+		if err := db.Exec(`INSERT INTO scan_checks (id, scan_run_id, check_key, status) VALUES (?, ?, ?, ?::scan_check_status)`,
+			uuid.New(), runID, chk.key, chk.status).Error; err != nil {
+			t.Fatalf("seed check %s: %v", chk.key, err)
+		}
+	}
+
+	covPartial, err := svc.GetAssetCoverage(ctx, assetID.String())
+	if err != nil {
+		t.Fatalf("GetAssetCoverage partial failed: %v", err)
+	}
+	statusByCode := map[string]string{}
+	for _, cat := range covPartial.Categories {
+		statusByCode[cat.Code] = cat.CoverageStatus
+	}
+	if statusByCode["A04:2025"] != CoverageNotChecked {
+		t.Fatalf("expected A04:2025 not_checked when tls_cert is skipped, got %s", statusByCode["A04:2025"])
+	}
+	if statusByCode["A10:2025"] != CoverageNotChecked {
+		t.Fatalf("expected A10:2025 not_checked when verbose_errors is error, got %s", statusByCode["A10:2025"])
+	}
+	if statusByCode["A08:2025"] != CoverageAutomated {
+		t.Fatalf("expected A08:2025 automated when sri_integrity passed, got %s", statusByCode["A08:2025"])
+	}
+}
+
+func TestConcurrentPromoteSameAssetTemplateSharesManualFindingIntegration(t *testing.T) {
+	db := openIsolatedTestDB(t)
+	ctx := context.Background()
+	repo := NewRepository(db)
+	if _, err := repo.SeedDefaultTemplates(ctx); err != nil {
+		t.Fatalf("seed templates: %v", err)
+	}
+	svc := NewService(repo, auditlog.NewService(auditlog.NewRepository(db)))
+
+	userID := uuid.New()
+	assetID := uuid.New()
+	if err := db.Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'Conc Tester', ?, ?, 'hash', true)`,
+		userID, "conc_"+userID.String()[:8], "conc_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Conc Asset', 'https://conc.example.test', 'conc.example.test', 'staging', 'laravel', 'nginx', 'high', 'verified', ?)`,
+		assetID, userID).Error; err != nil {
+		t.Fatalf("seed asset: %v", err)
+	}
+
+	d1, err := svc.Create(ctx, assetID.String(), CreateAssessmentInput{Mode: "grey_box"}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Create assessment 1 failed: %v", err)
+	}
+	d2, err := svc.Create(ctx, assetID.String(), CreateAssessmentInput{Mode: "grey_box"}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Create assessment 2 failed: %v", err)
+	}
+	if _, err := svc.UpdateItem(ctx, d1.ID.String(), d1.Items[0].ID.String(), UpdateItemInput{Status: ItemFail}, userID, "127.0.0.1"); err != nil {
+		t.Fatalf("mark item 1 fail: %v", err)
+	}
+	if _, err := svc.UpdateItem(ctx, d2.ID.String(), d2.Items[0].ID.String(), UpdateItemInput{Status: ItemFail}, userID, "127.0.0.1"); err != nil {
+		t.Fatalf("mark item 2 fail: %v", err)
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]PromoteResult, 2)
+	errs := make([]error, 2)
+	for i, target := range []struct {
+		asmtID string
+		itemID string
+	}{
+		{d1.ID.String(), d1.Items[0].ID.String()},
+		{d2.ID.String(), d2.Items[0].ID.String()},
+	} {
+		wg.Add(1)
+		go func(idx int, aID, iID string) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = svc.PromoteItem(ctx, aID, iID, userID, "127.0.0.1")
+		}(i, target.asmtID, target.itemID)
+	}
+	close(start)
+	wg.Wait()
+
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("concurrent PromoteItem must not error: err0=%v err1=%v", errs[0], errs[1])
+	}
+	if results[0].FindingID != results[1].FindingID {
+		t.Fatalf("both items must link to same manual finding: %s vs %s", results[0].FindingID, results[1].FindingID)
+	}
+	if results[0].Created == results[1].Created {
+		t.Fatalf("expected exactly one created=true and one created=false, got %v and %v", results[0].Created, results[1].Created)
+	}
+
+	var findingCount int64
+	if err := db.Raw(`SELECT count(*) FROM findings WHERE asset_id = ? AND source = 'manual'`, assetID).Scan(&findingCount).Error; err != nil {
+		t.Fatalf("count findings: %v", err)
+	}
+	if findingCount != 1 {
+		t.Fatalf("expected exactly 1 manual finding, got %d", findingCount)
+	}
+	var auditCount int64
+	if err := db.Raw(`SELECT count(*) FROM audit_logs WHERE action = 'assessment_item.promoted' AND resource_id = ?`, results[0].FindingID).Scan(&auditCount).Error; err != nil {
+		t.Fatalf("count audit logs: %v", err)
+	}
+	if auditCount != 2 {
+		t.Fatalf("expected 2 atomic audit_logs entries, got %d", auditCount)
+	}
+}

@@ -142,18 +142,19 @@ var owaspCategories = []struct {
 	Code          string
 	Label         string
 	HasAutoChecks bool
+	AutoCheckKeys []string
 	FindingCat    string
 }{
-	{"A01:2025", "Broken Access Control & SSRF", true, "access_control"},
-	{"A02:2025", "Security Misconfiguration", true, "config"},
-	{"A03:2025", "Software Supply Chain Failures", false, "supply_chain"},
-	{"A04:2025", "Cryptographic Failures", true, "tls"},
-	{"A05:2025", "Injection (SQLi, XSS, Cmd)", false, "vuln"},
-	{"A06:2025", "Insecure Design", false, "config"},
-	{"A07:2025", "Authentication Failures", true, "auth"},
-	{"A08:2025", "Software or Data Integrity Failures", true, "integrity"},
-	{"A09:2025", "Security Logging & Alerting Failures", false, "log_anomaly"},
-	{"A10:2025", "Mishandling of Exceptional Conditions", true, "error_handling"},
+	{"A01:2025", "Broken Access Control & SSRF", true, []string{"cors_policy", "exposed_paths", "directory_listing"}, "access_control"},
+	{"A02:2025", "Security Misconfiguration", true, []string{"security_headers", "exposed_paths", "directory_listing"}, "config"},
+	{"A03:2025", "Software Supply Chain Failures", false, nil, "supply_chain"},
+	{"A04:2025", "Cryptographic Failures", true, []string{"tls_cert", "security_headers", "cookie_flags", "mixed_content"}, "tls"},
+	{"A05:2025", "Injection (SQLi, XSS, Cmd)", false, nil, "vuln"},
+	{"A06:2025", "Insecure Design", false, nil, "config"},
+	{"A07:2025", "Authentication Failures", true, []string{"cookie_flags"}, "auth"},
+	{"A08:2025", "Software or Data Integrity Failures", true, []string{"sri_integrity", "baseline_diff"}, "integrity"},
+	{"A09:2025", "Security Logging & Alerting Failures", false, nil, "log_anomaly"},
+	{"A10:2025", "Mishandling of Exceptional Conditions", true, []string{"verbose_errors"}, "error_handling"},
 }
 
 func findingCategoryForOWASP(owasp string) string {
