@@ -301,18 +301,99 @@ function redactEmailsLinear(input: string): { output: string; count: number } {
   return { output: out + input.slice(lastEmitted), count }
 }
 
+// Updates quote nesting state across line[from..to):
+// 0 = outside quotes, 1 = inside plain `"..."`, 2 = inside escaped `\"...\"` nested in plain `"..."`.
+function advanceQuoteMode(line: string, from: number, to: number, startMode: number): number {
+  let mode = startMode
+  let p = from
+  while (p < to) {
+    if (line.charCodeAt(p) === 92) {
+      let bs = 0
+      while (p + bs < to && line.charCodeAt(p + bs) === 92) bs++
+      if (p + bs < to && line.charCodeAt(p + bs) === 34) {
+        if (mode === 1) {
+          mode = bs % 2 === 1 ? 2 : 0
+        } else if (mode === 2) {
+          if (bs % 4 === 1) mode = 1
+          else if (bs % 2 === 0) mode = 0
+        } else if (bs % 2 === 0) {
+          mode = 1
+        }
+        p += bs + 1
+        continue
+      }
+      p += bs
+      continue
+    }
+    if (line.charCodeAt(p) === 34) {
+      mode = mode === 0 ? 1 : 0
+    }
+    p++
+  }
+  return mode
+}
+
+// Redacts plain Cookie/Set-Cookie occurrences per line while preserving enclosing JSON/escaped-JSON
+// string delimiters so subsequent fields (like path/status) remain intact.
+function redactPlainCookiesInLine(line: string): { output: string; count: number } {
+  const keyRe = /(?:set-)?cookie\s*[:=]\s*/gi
+  let out = ''
+  let cursor = 0
+  let mode = 0
+  let count = 0
+  let m: RegExpExecArray | null
+
+  while ((m = keyRe.exec(line)) !== null) {
+    const mStart = m.index
+    const mEnd = mStart + m[0].length
+    if (mStart < cursor) continue
+    mode = advanceQuoteMode(line, cursor, mStart, mode)
+    let valEnd = line.length
+    let delimFound = false
+    if (mode === 1) {
+      const scanned = scanJsonStringEnd(line, mEnd, false)
+      if (scanned.found) {
+        valEnd = scanned.end
+        delimFound = true
+      }
+    } else if (mode === 2) {
+      const scanned = scanJsonStringEnd(line, mEnd, true)
+      if (scanned.found) {
+        valEnd = scanned.end
+        delimFound = true
+      }
+    }
+    const val = line.slice(mEnd, valEnd).trim()
+    if (val !== '[REDACTED]') {
+      out += line.slice(cursor, mEnd) + '[REDACTED]'
+      cursor = valEnd
+      count++
+    }
+    if (!delimFound) break
+    keyRe.lastIndex = valEnd
+  }
+
+  if (count === 0) return { output: line, count: 0 }
+  return { output: out + line.slice(cursor), count }
+}
+
 export function redactLogClientSide(raw: string): LogRedactionResult {
   if (raw.length > MAX_LOG_BYTES || textEncoder.encode(raw).byteLength > MAX_LOG_BYTES) {
     return { redacted: '', redactedCount: 0, tooLarge: true }
   }
 
-  const jsonRes = redactJSONHeadersLinear(raw.replace(/\r\n/g, '\n'))
-  let out = jsonRes.output
-  let redactedCount = jsonRes.count
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
+  let redactedCount = 0
+  for (let idx = 0; idx < lines.length; idx++) {
+    const jsonRes = redactJSONHeadersLinear(lines[idx] ?? '')
+    const cookieRes = redactPlainCookiesInLine(jsonRes.output)
+    lines[idx] = cookieRes.output
+    redactedCount += jsonRes.count + cookieRes.count
+  }
+  let out = lines.join('\n')
 
   const kvRules: Array<[RegExp, string]> = [
     [/((?:proxy-)?authorization\s*[:=]\s*)((?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+)/gi, ''],
-    [/((?:set-)?cookie\s*[:=]\s*)([^\n]+)/gi, ''],
     [/([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)([^&\s"'#]+)/gi, ''],
     [/\b(mysql|postgres|postgresql|redis|mongodb|amqp):\/\/([^\s'"`]+)/gi, '://'],
     [/\b(https?):\/\/([^\s/'"`?#@]+)@/gi, '://'],

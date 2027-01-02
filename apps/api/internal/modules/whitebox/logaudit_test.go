@@ -107,6 +107,64 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		t.Fatalf("HTTP cred URL not idempotent: c2=%d %s", cntURL2, cleanURL2)
 	}
 
+	// Plain-text Cookie/Set-Cookie inside JSON message fields must preserve closing delimiter and trailing path/status.
+	msgCookieJSON, err := json.Marshal(map[string]any{
+		"msg":    `Header Cookie: sid=SYNTH_MSG_CK; Set-Cookie: s="SYNTH_MSG_SC"`,
+		"path":   "/uploads/msg-shell.php",
+		"status": 500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgInner, err := json.Marshal(map[string]any{
+		"note":   `Cookie: sid=SYNTH_ESC_MSG_CK`,
+		"path":   "/uploads/esc-msg.php",
+		"status": 500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgEscJSON, err := json.Marshal(map[string]any{
+		"msg":    string(msgInner),
+		"path":   "/uploads/outer-shell.php",
+		"status": 500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ln := range []string{string(msgCookieJSON), string(msgEscJSON)} {
+		s1, c1 := RedactLogLine(ln)
+		if c1 == 0 || !json.Valid([]byte(s1)) {
+			t.Fatalf("inline Cookie/Set-Cookie broke JSON syntax or was unredacted (c1=%d): %s", c1, s1)
+		}
+		for _, leaked := range []string{"SYNTH_MSG_CK", "SYNTH_MSG_SC", "SYNTH_ESC_MSG_CK"} {
+			if strings.Contains(s1, leaked) {
+				t.Fatalf("secret %q leaked in %s", leaked, s1)
+			}
+		}
+		s2, c2 := RedactLogLine(s1)
+		if s2 != s1 || c2 != 0 {
+			t.Fatalf("inline Cookie/Set-Cookie not idempotent (c2=%d): %s", c2, s2)
+		}
+	}
+	msgStage1, _ := RedactLogLine(string(msgCookieJSON))
+	msgRes, _, err := AnalyzeLogs([]byte(msgStage1), "app_log")
+	if err != nil {
+		t.Fatalf("AnalyzeLogs inline Cookie JSON failed: %v", err)
+	}
+	if msgRes.Status500Count != 1 {
+		t.Fatalf("expected status 500 preserved after inline Cookie redaction, got %d", msgRes.Status500Count)
+	}
+	hasWebshell := false
+	for _, a := range msgRes.Anomalies {
+		if a.RuleCode == "log_webshell_probe" {
+			hasWebshell = true
+		}
+	}
+	if !hasWebshell {
+		t.Fatalf("expected log_webshell_probe after inline Cookie redaction, got %+v", msgRes.Anomalies)
+	}
+
 	// Cross-stage analysis test: feed Unicode + quoted-secret JSON lines directly through AnalyzeLogs.
 	// Set-Cookie redacted, path/status preserved, expected anomalies detected.
 	preRedacted1, _ := RedactLogLine(jsonLines[0])

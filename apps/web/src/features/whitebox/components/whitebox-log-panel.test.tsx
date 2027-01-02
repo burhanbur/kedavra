@@ -74,10 +74,16 @@ describe('WhiteboxLogPanel & log-redactor', () => {
       msg: innerEsc,
     })
 
+    const msgCookieLine = JSON.stringify({
+      msg: 'Header Cookie: sid=SYNTH_MSG_CK; Set-Cookie: s="SYNTH_MSG_SC"',
+      path: '/uploads/msg-shell.php',
+      status: 500,
+    })
+
     const textLine =
       '10.0.0.1 - Failed login for admin@example.org. "GET https://u:SYNTH_HTTP_PWD@app.test/uploads/shell.php?token=SYNTH_TOK HTTP/1.1" 200 "Authorization: Bearer SYNTH_BEARER" "Cookie: sid=SYNTH_COOKIE"'
 
-    const raw = [jsonLine, escapedLine, textLine].join('\n')
+    const raw = [jsonLine, escapedLine, msgCookieLine, textLine].join('\n')
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
@@ -95,6 +101,8 @@ describe('WhiteboxLogPanel & log-redactor', () => {
       'SYNTH_TOK',
       'SYNTH_BEARER',
       'SYNTH_COOKIE',
+      'SYNTH_MSG_CK',
+      'SYNTH_MSG_SC',
       'SYNTH_HTTP_PWD',
       'SYNTH_JSON_AUTH',
       'SYNTH_JSON_CK',
@@ -139,6 +147,15 @@ describe('WhiteboxLogPanel & log-redactor', () => {
     expect(innerParsed['set-cookie']).toEqual(['[REDACTED]'])
     expect(innerParsed.path).toBe('/uploads/c99.php')
     expect(innerParsed.status).toBe(500)
+
+    const parsedMsgCookie = JSON.parse(outLines[2] ?? '') as {
+      msg: string
+      path: string
+      status: number
+    }
+    expect(parsedMsgCookie.msg).toContain('[REDACTED]')
+    expect(parsedMsgCookie.path).toBe('/uploads/msg-shell.php')
+    expect(parsedMsgCookie.status).toBe(500)
 
     const secondPass = redactLogClientSide(payload.content)
     expect(secondPass.redacted).toBe(payload.content)

@@ -30,7 +30,7 @@ const (
 var (
 	// Plain text header / key-value redaction (JSON headers are handled by redactJSONHeadersLinear first)
 	logAuthKVRe      = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=]\s*)((?:(?:bearer|basic|digest|token)\s+)?[^\s;"',}]+)`)
-	logCookieRe      = regexp.MustCompile(`(?i)((?:set-)?cookie\s*[:=]\s*)([^\r\n]+)`)
+	logCookieKeyRe   = regexp.MustCompile(`(?i)(?:set-)?cookie\s*[:=]\s*`)
 	logQuerySecretRe = regexp.MustCompile(`(?i)([?&](?:token|access_token|password|passwd|pass|pwd|secret|api_key|apikey|key|auth|session|jwt|sid)=)([^&\s"'#]+)`)
 	logCredURLRe     = regexp.MustCompile(`(?i)\b(mysql|postgres|postgresql|redis|mongodb|amqp)://([^\s'"` + "`" + `]+)`)
 	logHTTPCredURLRe = regexp.MustCompile(`(?i)\b(https?)://([^\s/'"` + "`" + `?#@]+)@`)
@@ -348,6 +348,111 @@ func redactJSONHeadersLinear(line string) (string, int) {
 	return b.String(), count
 }
 
+// advanceQuoteMode updates quote nesting state across line[from:to]:
+//   0 = outside quotes, 1 = inside plain `"..."`, 2 = inside escaped `\"...\"` nested in plain `"..."`.
+func advanceQuoteMode(line string, from, to, mode int) int {
+	p := from
+	for p < to {
+		if line[p] == '\\' {
+			bs := 0
+			for p+bs < to && line[p+bs] == '\\' {
+				bs++
+			}
+			if p+bs < to && line[p+bs] == '"' {
+				switch mode {
+				case 1:
+					if bs%2 == 1 {
+						mode = 2
+					} else {
+						mode = 0
+					}
+				case 2:
+					if bs%4 == 1 {
+						mode = 1
+					} else if bs%2 == 0 {
+						mode = 0
+					}
+				default:
+					if bs%2 == 0 {
+						mode = 1
+					}
+				}
+				p += bs + 1
+				continue
+			}
+			p += bs
+			continue
+		}
+		if line[p] == '"' {
+			switch mode {
+			case 0:
+				mode = 1
+			case 1:
+				mode = 0
+			case 2:
+				mode = 0
+			}
+		}
+		p++
+	}
+	return mode
+}
+
+// redactPlainCookies preserves enclosing JSON/escaped-JSON string delimiters so trailing
+// fields (like path/status) remain intact when plain Cookie/Set-Cookie text appears inside a JSON field.
+func redactPlainCookies(line string) (string, int) {
+	matches := logCookieKeyRe.FindAllStringIndex(line, -1)
+	if len(matches) == 0 {
+		return line, 0
+	}
+	var b strings.Builder
+	b.Grow(len(line))
+	n := len(line)
+	cursor := 0
+	mode := 0
+	count := 0
+	mutated := false
+
+	for _, m := range matches {
+		mStart, mEnd := m[0], m[1]
+		if mStart < cursor {
+			continue
+		}
+		mode = advanceQuoteMode(line, cursor, mStart, mode)
+		valEnd := n
+		delimFound := false
+		if mode == 1 {
+			if end, _, found := scanJSONStringEnd(line, mEnd, false); found {
+				valEnd = end
+				delimFound = true
+			}
+		} else if mode == 2 {
+			if end, _, found := scanJSONStringEnd(line, mEnd, true); found {
+				valEnd = end
+				delimFound = true
+			}
+		}
+		val := strings.TrimSpace(line[mEnd:valEnd])
+		b.WriteString(line[cursor:mEnd])
+		if val == "[REDACTED]" {
+			b.WriteString(line[mEnd:valEnd])
+		} else {
+			b.WriteString("[REDACTED]")
+			count++
+			mutated = true
+		}
+		cursor = valEnd
+		if !delimFound {
+			break
+		}
+	}
+	if !mutated {
+		return line, 0
+	}
+	b.WriteString(line[cursor:])
+	return b.String(), count
+}
+
 // RedactLogLine removes Authorization headers (plain and JSON/escaped-JSON), cookies/set-cookies
 // (plain and JSON/escaped-JSON string/array), sensitive query params, emails, DB and HTTP(S)
 // credential URLs, and AWS/GitHub secret patterns from a single log line. Idempotent.
@@ -370,7 +475,9 @@ func RedactLogLine(line string) (string, int) {
 	}
 
 	replaceIfNotRedacted(logAuthKVRe, "")
-	replaceIfNotRedacted(logCookieRe, "")
+	var cc int
+	out, cc = redactPlainCookies(out)
+	count += cc
 	replaceIfNotRedacted(logQuerySecretRe, "")
 	replaceIfNotRedacted(logCredURLRe, "")
 	replaceIfNotRedacted(logHTTPCredURLRe, "@")
