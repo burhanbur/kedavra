@@ -1,12 +1,18 @@
 package notification
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	platformcrypto "github.com/bmafazi/kedavra/apps/api/internal/platform/crypto"
@@ -16,25 +22,48 @@ import (
 )
 
 type fakeSender struct {
-	sent []AlertMessage
-	err  error
+	mu      sync.Mutex
+	sent    []AlertMessage
+	err     error
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
 }
 
 func (f *fakeSender) Send(_ context.Context, _ string, _ ChannelConfig, msg AlertMessage) error {
+	f.calls.Add(1)
+	if f.started != nil {
+		select {
+		case f.started <- struct{}{}:
+		default:
+		}
+	}
+	if f.release != nil {
+		<-f.release
+	}
 	if f.err != nil {
 		return f.err
 	}
+	f.mu.Lock()
 	f.sent = append(f.sent, msg)
+	f.mu.Unlock()
 	return nil
 }
 
 type fakeDisp struct {
+	mu  sync.Mutex
 	ids []string
 }
 
 func (f *fakeDisp) Dispatch(_ context.Context, _ string, payload any) (string, error) {
+	return f.DispatchWithID(context.Background(), TaskNotificationDeliver, "", payload)
+}
+
+func (f *fakeDisp) DispatchWithID(_ context.Context, _ string, _ string, payload any) (string, error) {
 	if jp, ok := payload.(NotificationJobPayload); ok {
+		f.mu.Lock()
 		f.ids = append(f.ids, jp.DeliveryID)
+		f.mu.Unlock()
 	}
 	return "job-n1", nil
 }
@@ -69,6 +98,115 @@ func TestBuildPlainAlertMessage_AndSecretSanitization(t *testing.T) {
 	})
 	if strings.Contains(errText, "SYNTH_BOT_TOKEN_123") || strings.Contains(errText, "SYNTH_WH_SECRET") {
 		t.Fatalf("secret leaked in sanitized delivery error: %s", errText)
+	}
+}
+
+func TestSafeSender_SMTPAllowlistAndDeadlineFixture(t *testing.T) {
+	// Local minimal SMTP fixture (never sends real email).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	var received atomic.Int32
+	var hangMode atomic.Bool
+	var gotData atomic.Value
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			received.Add(1)
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				if hangMode.Load() {
+					time.Sleep(2 * time.Second)
+					return
+				}
+				_, _ = c.Write([]byte("220 local-fixture ESMTP\r\n"))
+				sc := bufio.NewScanner(c)
+				inData := false
+				var buf strings.Builder
+				for sc.Scan() {
+					line := sc.Text()
+					if inData {
+						if line == "." {
+							gotData.Store(buf.String())
+							inData = false
+							_, _ = c.Write([]byte("250 OK\r\n"))
+							continue
+						}
+						buf.WriteString(line + "\n")
+						continue
+					}
+					up := strings.ToUpper(line)
+					switch {
+					case strings.HasPrefix(up, "EHLO"), strings.HasPrefix(up, "HELO"):
+						_, _ = c.Write([]byte("250-local-fixture\r\n250 OK\r\n"))
+					case strings.HasPrefix(up, "MAIL FROM"):
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					case strings.HasPrefix(up, "RCPT TO"):
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					case up == "DATA":
+						inData = true
+						_, _ = c.Write([]byte("354 End data with <CR><LF>.<CR><LF>\r\n"))
+					case up == "QUIT":
+						_, _ = c.Write([]byte("221 Bye\r\n"))
+						return
+					default:
+						_, _ = c.Write([]byte("250 OK\r\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	// 1. Disallowed host (empty allowlist) must be rejected BEFORE dialing.
+	blockedSender := NewSafeSender(nil)
+	err = blockedSender.Send(context.Background(), "email", ChannelConfig{
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  port,
+		FromEmail: "sec@example.test",
+		ToEmail:   "it@example.test",
+	}, BuildTestAlertMessage("Blocked"))
+	if err == nil || received.Load() != 0 {
+		t.Fatalf("expected unallowlisted SMTP relay blocked before dial, err=%v received=%d", err, received.Load())
+	}
+
+	// 2. Allowlisted local fixture succeeds and strips CRLF from headers.
+	okSender := NewSafeSender(nil).WithSMTPPolicy([]string{"127.0.0.1"}, 2*time.Second)
+	err = okSender.Send(context.Background(), "email", ChannelConfig{
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  port,
+		FromEmail: "sec@example.test",
+		ToEmail:   "it@example.test",
+	}, AlertMessage{Title: "Judul\r\nBcc: evil@example.test", Body: "Isi tes"})
+	if err != nil {
+		t.Fatalf("expected allowlisted local SMTP fixture to succeed: %v", err)
+	}
+	rawBody, _ := gotData.Load().(string)
+	if strings.Contains(rawBody, "\r\nBcc:") || strings.Contains(rawBody, "\nBcc:") {
+		t.Fatalf("CRLF injection not stripped from SMTP headers: %q", rawBody)
+	}
+
+	// 3. Context cancellation / short deadline aborts hanging SMTP fixture cleanly without leaking password.
+	hangMode.Store(true)
+	shortCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = okSender.Send(shortCtx, "email", ChannelConfig{
+		SMTPHost:  "127.0.0.1",
+		SMTPPort:  port,
+		Password:  "SYNTH_SMTP_PASS",
+		FromEmail: "sec@example.test",
+		ToEmail:   "it@example.test",
+	}, BuildTestAlertMessage("Hang"))
+	if err == nil || time.Since(start) > time.Second || strings.Contains(err.Error(), "SYNTH_SMTP_PASS") {
+		t.Fatalf("expected quick deadline abort without secret leak, err=%v elapsed=%v", err, time.Since(start))
 	}
 }
 
@@ -129,14 +267,18 @@ func TestNotificationIntegration(t *testing.T) {
 		t.Fatalf("plaintext secret stored in config_encrypted!")
 	}
 
-	// Enqueue for scan run & test retry + eventual sent.
-	count, err := svc.EnqueueForScanRun(context.Background(), runID)
-	if err != nil || count != 1 || len(disp.ids) != 1 {
-		t.Fatalf("expected 1 enqueued delivery, got count=%d err=%v ids=%v", count, err, disp.ids)
+	// Blocker 1: EnqueueForScanRun is idempotent (calling twice creates only 1 delivery row & 1 job).
+	count1, err := svc.EnqueueForScanRun(context.Background(), runID)
+	if err != nil || count1 != 1 || len(disp.ids) != 1 {
+		t.Fatalf("expected 1 enqueued delivery, got count=%d err=%v ids=%v", count1, err, disp.ids)
+	}
+	count2, err := svc.EnqueueForScanRun(context.Background(), runID)
+	if err != nil || count2 != 0 || len(disp.ids) != 1 {
+		t.Fatalf("expected 0 duplicate deliveries on repeat EnqueueForScanRun, got count=%d err=%v ids=%v", count2, err, disp.ids)
 	}
 	delID, _ := uuid.Parse(disp.ids[0])
 
-	// Attempt 1 fails -> status failed, attempt_count=1, secret redacted.
+	// Blocker 3a: Retry still works for transient failures without leaking secrets.
 	sender.err = errors.New("boom 123456:SYNTH_TG_SECRET_TOKEN")
 	if err := svc.ProcessDelivery(context.Background(), delID); err == nil {
 		t.Fatal("expected first attempt to fail")
@@ -149,19 +291,69 @@ func TestNotificationIntegration(t *testing.T) {
 		t.Fatalf("unexpected failed delivery state: status=%s attempts=%d err=%q", status, attempts, lastErr)
 	}
 
-	// Attempt 2 succeeds -> status sent, attempt_count=2, last_error cleared.
+	// Blocker 3b: Parallel processing must send AT MOST ONCE.
 	sender.err = nil
-	if err := svc.ProcessDelivery(context.Background(), delID); err != nil {
-		t.Fatalf("expected retry to succeed: %v", err)
+	sender.calls.Store(0)
+	sender.started = make(chan struct{}, 1)
+	sender.release = make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	errs := make(chan error, 2)
+	go func() {
+		defer wg.Done()
+		errs <- svc.ProcessDelivery(context.Background(), delID)
+	}()
+	<-sender.started
+	// Second worker starts while first worker is inside sender.Send -> must NOT send concurrently.
+	go func() {
+		defer wg.Done()
+		errs <- svc.ProcessDelivery(context.Background(), delID)
+	}()
+	time.Sleep(80 * time.Millisecond)
+	close(sender.release)
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		if e != nil {
+			t.Fatalf("unexpected parallel delivery error: %v", e)
+		}
+	}
+	if sender.calls.Load() != 1 {
+		t.Fatalf("expected exactly 1 send across concurrent workers, got %d", sender.calls.Load())
 	}
 	_ = db.Raw(`SELECT status::text, attempt_count, COALESCE(last_error,'') FROM notification_deliveries WHERE id = ?`, delID).Row().Scan(&status, &attempts, &lastErr)
-	if status != "sent" || attempts != 2 || lastErr != "" || len(sender.sent) != 1 {
-		t.Fatalf("unexpected sent delivery state: status=%s attempts=%d err=%q sent=%d", status, attempts, lastErr, len(sender.sent))
+	if status != "sent" || attempts != 2 || lastErr != "" {
+		t.Fatalf("unexpected sent delivery state: status=%s attempts=%d err=%q", status, attempts, lastErr)
 	}
 
-	// Repeat ProcessDelivery after sent -> idempotent no-op.
-	if err := svc.ProcessDelivery(context.Background(), delID); err != nil || len(sender.sent) != 1 {
-		t.Fatalf("expected idempotent no-op on already-sent delivery, sent=%d err=%v", len(sender.sent), err)
+	// Blocker 3c: Channel disabled after enqueue must NOT send automatically and returns nil (no retry).
+	runID2 := uuid.New()
+	if err := db.Exec(`INSERT INTO scan_runs (id, asset_id, mode, profile, status, target_url, critical_count, high_count, medium_count, created_by)
+		VALUES (?, ?, 'black_box', 'safe', 'completed', 'https://notif.example.test', 1, 0, 0, ?)`,
+		runID2, assetID, userID).Error; err != nil {
+		t.Fatal(err)
 	}
+	if c, err := svc.EnqueueForScanRun(context.Background(), runID2); err != nil || c != 1 {
+		t.Fatalf("expected 1 enqueued delivery for runID2, got c=%d err=%v", c, err)
+	}
+	delID2, _ := uuid.Parse(disp.ids[len(disp.ids)-1])
+	disabled := false
+	if _, err := svc.UpdateChannel(context.Background(), ch.ID.String(), UpdateChannelRequest{IsActive: &disabled}, userID, "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	sender.started = nil
+	sender.release = nil
+	sender.calls.Store(0)
+	if err := svc.ProcessDelivery(context.Background(), delID2); err != nil {
+		t.Fatalf("expected disabled channel delivery to stop cleanly without retry, got err=%v", err)
+	}
+	if sender.calls.Load() != 0 {
+		t.Fatalf("disabled channel must never send, got %d calls", sender.calls.Load())
+	}
+	_ = db.Raw(`SELECT status::text, COALESCE(last_error,'') FROM notification_deliveries WHERE id = ?`, delID2).Row().Scan(&status, &lastErr)
+	if status != "failed" || !strings.Contains(lastErr, "dinonaktifkan") {
+		t.Fatalf("expected failed delivery with disabled message, got status=%s err=%q", status, lastErr)
+	}
+
 	_ = svc.DeleteChannel(context.Background(), ch.ID.String(), userID, "127.0.0.1")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -23,14 +24,19 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, taskType string, payload any) (string, error)
 }
 
+type idempotentDispatcher interface {
+	DispatchWithID(ctx context.Context, taskType, taskID string, payload any) (string, error)
+}
+
 type Service struct {
-	db         *gorm.DB
-	audit      *auditlog.Service
-	cipher     *platformcrypto.Cipher
-	dispatcher Dispatcher
-	sender     Sender
-	logger     *slog.Logger
-	now        func() time.Time
+	db               *gorm.DB
+	audit            *auditlog.Service
+	cipher           *platformcrypto.Cipher
+	dispatcher       Dispatcher
+	sender           Sender
+	allowedSMTPHosts map[string]struct{}
+	logger           *slog.Logger
+	now              func() time.Time
 }
 
 func NewService(db *gorm.DB, audit *auditlog.Service, cipher *platformcrypto.Cipher, dispatcher Dispatcher, sender Sender, logger *slog.Logger) *Service {
@@ -38,14 +44,33 @@ func NewService(db *gorm.DB, audit *auditlog.Service, cipher *platformcrypto.Cip
 		logger = slog.Default()
 	}
 	return &Service{
-		db:         db,
-		audit:      audit,
-		cipher:     cipher,
-		dispatcher: dispatcher,
-		sender:     sender,
-		logger:     logger,
-		now:        func() time.Time { return time.Now().UTC() },
+		db:               db,
+		audit:            audit,
+		cipher:           cipher,
+		dispatcher:       dispatcher,
+		sender:           sender,
+		allowedSMTPHosts: make(map[string]struct{}),
+		logger:           logger,
+		now:              func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithAllowedSMTPHosts enforces the operator SMTP relay allowlist during channel create/update.
+func (s *Service) WithAllowedSMTPHosts(hosts []string) *Service {
+	set := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		if trimmed := strings.ToLower(strings.TrimSpace(h)); trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	s.allowedSMTPHosts = set
+	return s
+}
+
+func deliveryAdvisoryKey(id uuid.UUID) int64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte("notif-delivery:" + id.String()))
+	return int64(h.Sum64())
 }
 
 func maskLastTail(s string) string {
@@ -93,7 +118,7 @@ func buildMaskedSummary(channelType string, cfg ChannelConfig) map[string]any {
 	}
 }
 
-func validateChannelConfig(channelType string, cfg ChannelConfig) error {
+func (s *Service) validateChannelConfig(channelType string, cfg ChannelConfig) error {
 	switch channelType {
 	case "telegram":
 		if strings.TrimSpace(cfg.BotToken) == "" || strings.TrimSpace(cfg.ChatID) == "" {
@@ -103,11 +128,18 @@ func validateChannelConfig(channelType string, cfg ChannelConfig) error {
 			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Format bot token Telegram tidak valid.", nil)
 		}
 	case "email":
-		if strings.TrimSpace(cfg.SMTPHost) == "" || cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 || strings.TrimSpace(cfg.FromEmail) == "" || strings.TrimSpace(cfg.ToEmail) == "" {
+		host := strings.ToLower(strings.TrimSpace(cfg.SMTPHost))
+		if host == "" || cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 || strings.TrimSpace(cfg.FromEmail) == "" || strings.TrimSpace(cfg.ToEmail) == "" {
 			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Konfigurasi SMTP (host, port, pengirim, penerima) wajib lengkap.", nil)
 		}
-		if strings.ContainsAny(cfg.FromEmail+cfg.ToEmail, "\r\n") {
-			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Header email tidak boleh mengandung karakter baris baru.", nil)
+		if strings.ContainsAny(cfg.FromEmail+cfg.ToEmail+cfg.SMTPHost, "\r\n") {
+			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Header atau host email tidak boleh mengandung karakter baris baru.", nil)
+		}
+		if len(s.allowedSMTPHosts) == 0 {
+			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Relay SMTP belum diizinkan oleh operator (SMTP_ALLOWED_HOSTS kosong).", nil)
+		}
+		if _, ok := s.allowedSMTPHosts[host]; !ok {
+			return apperror.New(http.StatusUnprocessableEntity, apperror.CodeValidation, "Host relay SMTP tidak termasuk daftar SMTP_ALLOWED_HOSTS.", nil)
 		}
 	case "webhook":
 		if err := ValidateWebhookURL(cfg.URL); err != nil {
@@ -158,7 +190,7 @@ func (s *Service) CreateChannel(ctx context.Context, req CreateChannelRequest, a
 	if s.cipher == nil {
 		return MaskedChannelResponse{}, apperror.New(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "APP_MASTER_KEY belum dikonfigurasi untuk enkripsi notifikasi.", nil)
 	}
-	if err := validateChannelConfig(req.ChannelType, req.Config); err != nil {
+	if err := s.validateChannelConfig(req.ChannelType, req.Config); err != nil {
 		return MaskedChannelResponse{}, err
 	}
 	cfgBytes, err := json.Marshal(req.Config)
@@ -242,7 +274,7 @@ func (s *Service) UpdateChannel(ctx context.Context, rawID string, req UpdateCha
 			if s.cipher == nil {
 				return apperror.New(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "APP_MASTER_KEY belum dikonfigurasi.", nil)
 			}
-			if vErr := validateChannelConfig(rec.ChannelType, *req.Config); vErr != nil {
+			if vErr := s.validateChannelConfig(rec.ChannelType, *req.Config); vErr != nil {
 				return vErr
 			}
 			b, mErr := json.Marshal(*req.Config)
@@ -374,63 +406,100 @@ func (s *Service) ListDeliveries(ctx context.Context, limit int) ([]DeliveryResp
 	return rows, nil
 }
 
-// EnqueueForScanRun creates pending delivery rows for active channels whose min_severity
-// threshold is met by findings in scanRunID, then dispatches async delivery jobs.
+// EnqueueForScanRun idempotently creates pending delivery rows for active channels whose
+// min_severity threshold is met by scanRunID and dispatches async delivery jobs.
+// Re-running for the same scanRunID never creates duplicate delivery rows.
 func (s *Service) EnqueueForScanRun(ctx context.Context, scanRunID uuid.UUID) (int, error) {
 	if s.dispatcher == nil {
 		return 0, nil
 	}
-	var runInfo struct {
-		AssetID       uuid.UUID `gorm:"column:asset_id"`
-		CriticalCount int       `gorm:"column:critical_count"`
-		HighCount     int       `gorm:"column:high_count"`
-		MediumCount   int       `gorm:"column:medium_count"`
-	}
-	if err := s.db.WithContext(ctx).Raw(`
-		SELECT asset_id, critical_count, high_count, medium_count
-		FROM scan_runs WHERE id = ? LIMIT 1
-	`, scanRunID).Scan(&runInfo).Error; err != nil {
-		return 0, err
-	}
-	highest := ""
-	switch {
-	case runInfo.CriticalCount > 0:
-		highest = "critical"
-	case runInfo.HighCount > 0:
-		highest = "high"
-	case runInfo.MediumCount > 0:
-		highest = "medium"
-	default:
-		return 0, nil
-	}
-	var channels []ChannelRecord
-	if err := s.db.WithContext(ctx).Where("is_active = true").Find(&channels).Error; err != nil {
-		return 0, err
-	}
+
+	var createdIDs []uuid.UUID
 	now := s.now()
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var runInfo struct {
+			ID            uuid.UUID `gorm:"column:id"`
+			Status        string    `gorm:"column:status"`
+			CriticalCount int       `gorm:"column:critical_count"`
+			HighCount     int       `gorm:"column:high_count"`
+			MediumCount   int       `gorm:"column:medium_count"`
+		}
+		if txErr := tx.Raw(`
+			SELECT id, status::text AS status, critical_count, high_count, medium_count
+			FROM scan_runs
+			WHERE id = ?
+			FOR UPDATE
+		`, scanRunID).Scan(&runInfo).Error; txErr != nil {
+			return txErr
+		}
+		if runInfo.ID == uuid.Nil || runInfo.Status != "completed" {
+			return nil
+		}
+		highest := ""
+		switch {
+		case runInfo.CriticalCount > 0:
+			highest = "critical"
+		case runInfo.HighCount > 0:
+			highest = "high"
+		case runInfo.MediumCount > 0:
+			highest = "medium"
+		default:
+			return nil
+		}
+
+		var channels []ChannelRecord
+		if txErr := tx.Where("is_active = true").Find(&channels).Error; txErr != nil {
+			return txErr
+		}
+		for _, ch := range channels {
+			if severityRank(highest) < severityRank(ch.MinSeverity) {
+				continue
+			}
+			var exists bool
+			if txErr := tx.Raw(`
+				SELECT EXISTS(
+					SELECT 1 FROM notification_deliveries
+					WHERE channel_id = ? AND scan_run_id = ?
+				)
+			`, ch.ID, scanRunID).Scan(&exists).Error; txErr != nil {
+				return txErr
+			}
+			if exists {
+				continue
+			}
+			delID, idErr := uuid.NewV7()
+			if idErr != nil {
+				return idErr
+			}
+			rec := DeliveryRecord{
+				ID:           delID,
+				ChannelID:    ch.ID,
+				ScanRunID:    scanRunID,
+				Status:       "pending",
+				AttemptCount: 0,
+				CreatedAt:    now,
+			}
+			if txErr := tx.Select("*").Create(&rec).Error; txErr != nil {
+				return txErr
+			}
+			createdIDs = append(createdIDs, delID)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+
 	enqueued := 0
-	for _, ch := range channels {
-		if severityRank(highest) < severityRank(ch.MinSeverity) {
-			continue
+	for _, delID := range createdIDs {
+		payload := NotificationJobPayload{DeliveryID: delID.String()}
+		var dispErr error
+		if idDisp, ok := s.dispatcher.(idempotentDispatcher); ok {
+			_, dispErr = idDisp.DispatchWithID(ctx, TaskNotificationDeliver, "notification-deliver:"+delID.String(), payload)
+		} else {
+			_, dispErr = s.dispatcher.Dispatch(ctx, TaskNotificationDeliver, payload)
 		}
-		delID, err := uuid.NewV7()
-		if err != nil {
-			return enqueued, err
-		}
-		rec := DeliveryRecord{
-			ID:           delID,
-			ChannelID:    ch.ID,
-			ScanRunID:    scanRunID,
-			Status:       "pending",
-			AttemptCount: 0,
-			CreatedAt:    now,
-		}
-		if err := s.db.WithContext(ctx).Select("*").Create(&rec).Error; err != nil {
-			return enqueued, err
-		}
-		if _, dispErr := s.dispatcher.Dispatch(ctx, TaskNotificationDeliver, NotificationJobPayload{
-			DeliveryID: delID.String(),
-		}); dispErr != nil {
+		if dispErr != nil {
 			msg := "Gagal memasukkan notifikasi ke antrean worker."
 			_ = s.db.WithContext(ctx).Model(&DeliveryRecord{}).
 				Where("id = ?", delID).
@@ -442,11 +511,39 @@ func (s *Service) EnqueueForScanRun(ctx context.Context, scanRunID uuid.UUID) (i
 	return enqueued, nil
 }
 
-// ProcessDelivery executes a single delivery row with sanitized errors and idempotency.
+// ProcessDelivery executes a single delivery row under a cross-process PostgreSQL advisory
+// lock so two workers can never send the same delivery concurrently. Disabled channels are
+// stopped cleanly without retrying; transient send failures return a sanitized error for retry.
 func (s *Service) ProcessDelivery(ctx context.Context, deliveryID uuid.UUID) error {
 	if s.cipher == nil || s.sender == nil {
 		return errors.New("notification cipher or sender not configured")
 	}
+
+	sqlDB, err := s.db.DB()
+	if err != nil {
+		return err
+	}
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+
+	lockKey := deliveryAdvisoryKey(deliveryID)
+	var acquired bool
+	if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&acquired); err != nil {
+		return err
+	}
+	if !acquired {
+		// Another processor is currently sending this delivery; avoid duplicate send.
+		return nil
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey)
+	}()
+
 	var del DeliveryRecord
 	if err := s.db.WithContext(ctx).Where("id = ?", deliveryID).First(&del).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -459,8 +556,17 @@ func (s *Service) ProcessDelivery(ctx context.Context, deliveryID uuid.UUID) err
 	}
 	var ch ChannelRecord
 	if err := s.db.WithContext(ctx).Where("id = ?", del.ChannelID).First(&ch).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			_ = s.failDelivery(ctx, del.ID, "Channel notifikasi sudah dihapus.")
+			return nil
+		}
 		return err
 	}
+	if !ch.IsActive {
+		_ = s.failDelivery(ctx, del.ID, "Channel notifikasi dinonaktifkan sebelum pengiriman.")
+		return nil
+	}
+
 	rawCfg, err := s.cipher.Decrypt(ch.ConfigEncrypted)
 	if err != nil {
 		return s.failDelivery(ctx, del.ID, "gagal mendekripsi konfigurasi channel")

@@ -178,7 +178,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		return nil, fmt.Errorf("create notification safefetch client: %w", notifClientErr)
 	}
 	notificationHandler := notification.NewHandler(
-		notification.NewService(db, auditLogService, masterCipher, queueClient, notification.NewSafeSender(notifSafeClient), logger),
+		notification.NewService(db, auditLogService, masterCipher, queueClient, notification.NewSafeSender(notifSafeClient).WithSMTPPolicy(cfg.Notification.SMTPAllowedHosts, cfg.Notification.SMTPTimeout), logger).WithAllowedSMTPHosts(cfg.Notification.SMTPAllowedHosts),
 		validator,
 	)
 	aiHandler := ai.NewHandler(

@@ -54,10 +54,18 @@ type Service struct {
 	logger         *slog.Logger
 	now            func() time.Time
 	isFinalAttempt func(ctx context.Context, err error) bool
+	onCompleted    func(ctx context.Context, scanRunID uuid.UUID) (int, error)
 }
 
 func (s *Service) WithGreyBoxResolver(resolver GreyBoxResolver) *Service {
 	s.greybox = resolver
+	return s
+}
+
+// WithOnCompleted registers a post-commit callback invoked strictly when a scan run
+// transitions to completed (never on skipped/reprocessed/failed/cancelled runs).
+func (s *Service) WithOnCompleted(hook func(ctx context.Context, scanRunID uuid.UUID) (int, error)) *Service {
+	s.onCompleted = hook
 	return s
 }
 
@@ -569,6 +577,7 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 	}
 
 	var finalAuthFailMsg string
+	var transitionedCompleted bool
 	commitErr := s.repo.WithinTxWithDB(ctx, func(txRepo *Repository, tx *gorm.DB) error {
 		lockedAsset, lockedRun, ok, failMsg, txErr := s.ensureRunValidTx(ctx, txRepo, asset.ID, run.ID)
 		if txErr != nil {
@@ -603,6 +612,7 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		if txErr = txRepo.UpdateScanRun(ctx, lockedRun); txErr != nil {
 			return txErr
 		}
+		transitionedCompleted = true
 		if lockedAsset.BaseURL == lockedRun.TargetURL {
 			if txErr = txRepo.UpdateAssetHealth(ctx, lockedAsset.ID, score, now); txErr != nil {
 				return txErr
@@ -621,6 +631,11 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 	}
 	if finalAuthFailMsg != "" {
 		return fmt.Errorf("scan invalidated before completion: %s: %w", finalAuthFailMsg, asynq.SkipRetry)
+	}
+	if transitionedCompleted && s.onCompleted != nil {
+		if _, hookErr := s.onCompleted(ctx, runID); hookErr != nil {
+			s.logger.Error("post-scan notification enqueue failed", "scan_run_id", runID, "error", hookErr)
+		}
 	}
 	return nil
 }

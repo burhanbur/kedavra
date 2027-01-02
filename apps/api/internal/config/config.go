@@ -18,22 +18,28 @@ const minimumJWTSigningKeyLength = 32
 
 // Config contains validated application configuration.
 type Config struct {
-	App       AppConfig
-	Database  DatabaseConfig
-	Redis     RedisConfig
-	JWT       JWTConfig
-	CORS      CORSConfig
-	RateLimit RateLimitConfig
-	Queue     QueueConfig
-	Log       LogConfig
-	Scanner   ScannerConfig
-	AI        AIConfig
-	Crypto    CryptoConfig
-	Nuclei    NucleiConfig
-	Storage   StorageConfig
-	OSV       OSVConfig
-	WhiteBox  WhiteBoxConfig
-	Scheduler SchedulerConfig
+	App          AppConfig
+	Database     DatabaseConfig
+	Redis        RedisConfig
+	JWT          JWTConfig
+	CORS         CORSConfig
+	RateLimit    RateLimitConfig
+	Queue        QueueConfig
+	Log          LogConfig
+	Scanner      ScannerConfig
+	AI           AIConfig
+	Crypto       CryptoConfig
+	Nuclei       NucleiConfig
+	Storage      StorageConfig
+	OSV          OSVConfig
+	WhiteBox     WhiteBoxConfig
+	Scheduler    SchedulerConfig
+	Notification NotificationConfig
+}
+
+type NotificationConfig struct {
+	SMTPAllowedHosts []string
+	SMTPTimeout      time.Duration
 }
 
 type SchedulerConfig struct {
@@ -256,6 +262,10 @@ func Load() (Config, error) {
 		WhiteBox: WhiteBoxConfig{
 			AllowedGitHosts: envList("ALLOWED_GIT_HOSTS", nil),
 		},
+		Notification: NotificationConfig{
+			SMTPAllowedHosts: envList("SMTP_ALLOWED_HOSTS", nil),
+			SMTPTimeout:      envDuration("SMTP_TIMEOUT", 10*time.Second),
+		},
 		Scheduler: func() SchedulerConfig {
 			raw := strings.TrimSpace(os.Getenv("SCHEDULER_ENABLED"))
 			if raw == "" {
@@ -354,6 +364,9 @@ func (c Config) validateApplication() []string {
 	}
 	if c.Scheduler.Interval != 0 && (c.Scheduler.Interval < 10*time.Second || c.Scheduler.Interval > time.Hour) {
 		problems = append(problems, "SCHEDULER_INTERVAL harus berada pada rentang 10s-1h")
+	}
+	if c.Notification.SMTPTimeout != 0 && (c.Notification.SMTPTimeout < time.Second || c.Notification.SMTPTimeout > 60*time.Second) {
+		problems = append(problems, "SMTP_TIMEOUT harus berada pada rentang 1s-60s")
 	}
 	return problems
 }

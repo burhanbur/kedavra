@@ -121,7 +121,14 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	notifService := notification.NewService(db, auditService, masterCipher, nil, notification.NewSafeSender(notifSafeClient), logger)
+	qClient := queue.NewClient(cfg.Redis)
+	defer func() { _ = qClient.Close() }()
+	notifService := notification.NewService(
+		db, auditService, masterCipher, qClient,
+		notification.NewSafeSender(notifSafeClient).WithSMTPPolicy(cfg.Notification.SMTPAllowedHosts, cfg.Notification.SMTPTimeout),
+		logger,
+	).WithAllowedSMTPHosts(cfg.Notification.SMTPAllowedHosts)
+	scanService.WithOnCompleted(notifService.EnqueueForScanRun)
 	mux.HandleFunc(scan.TaskScanRun, scanService.WorkerHandler())
 	mux.HandleFunc(notification.TaskNotificationDeliver, notifService.WorkerHandler())
 
@@ -139,8 +146,6 @@ func run(logger *slog.Logger) error {
 	}
 
 	if cfg.Scheduler.Enabled {
-		qClient := queue.NewClient(cfg.Redis)
-		defer func() { _ = qClient.Close() }()
 		scheduler := schedule.NewService(db, auditService, qClient, scan.PolicyFromConfig(cfg), logger).WithInspector(qClient)
 		go scheduler.StartLoop(ctx, cfg.Scheduler.Interval)
 	}

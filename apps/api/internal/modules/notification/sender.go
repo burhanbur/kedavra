@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 )
+
+const DefaultSMTPTimeout = 10 * time.Second
 
 // Sender delivers an AlertMessage over Telegram, Email, or Webhook.
 type Sender interface {
@@ -25,11 +29,41 @@ type Sender interface {
 }
 
 type SafeSender struct {
-	safeClient *safefetch.Client
+	safeClient       *safefetch.Client
+	allowedSMTPHosts map[string]struct{}
+	smtpTimeout      time.Duration
 }
 
 func NewSafeSender(safeClient *safefetch.Client) *SafeSender {
-	return &SafeSender{safeClient: safeClient}
+	return &SafeSender{
+		safeClient:       safeClient,
+		allowedSMTPHosts: make(map[string]struct{}),
+		smtpTimeout:      DefaultSMTPTimeout,
+	}
+}
+
+// WithSMTPPolicy restricts outbound email delivery strictly to operator-allowlisted
+// SMTP relay hosts (fail-closed when empty) and bounds dial/IO duration.
+func (s *SafeSender) WithSMTPPolicy(allowedHosts []string, timeout time.Duration) *SafeSender {
+	set := make(map[string]struct{}, len(allowedHosts))
+	for _, h := range allowedHosts {
+		if trimmed := strings.ToLower(strings.TrimSpace(h)); trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	s.allowedSMTPHosts = set
+	if timeout > 0 {
+		s.smtpTimeout = timeout
+	}
+	return s
+}
+
+func (s *SafeSender) isSMTPHostAllowed(host string) bool {
+	if len(s.allowedSMTPHosts) == 0 {
+		return false
+	}
+	_, ok := s.allowedSMTPHosts[strings.ToLower(strings.TrimSpace(host))]
+	return ok
 }
 
 func sanitizeDeliveryError(err error, cfg ChannelConfig) string {
@@ -79,7 +113,7 @@ func (s *SafeSender) Send(ctx context.Context, channelType string, cfg ChannelCo
 	case "telegram":
 		return s.sendTelegram(ctx, cfg, msg)
 	case "email":
-		return s.sendEmail(cfg, msg)
+		return s.sendEmail(ctx, cfg, msg)
 	default:
 		return errors.New("tipe channel notifikasi tidak didukung")
 	}
@@ -146,22 +180,79 @@ func (s *SafeSender) sendTelegram(ctx context.Context, cfg ChannelConfig, msg Al
 	return nil
 }
 
-func (s *SafeSender) sendEmail(cfg ChannelConfig, msg AlertMessage) error {
+func (s *SafeSender) sendEmail(ctx context.Context, cfg ChannelConfig, msg AlertMessage) error {
 	host := strings.TrimSpace(cfg.SMTPHost)
 	from := stripCRLF(cfg.FromEmail)
 	to := stripCRLF(cfg.ToEmail)
 	if host == "" || cfg.SMTPPort < 1 || cfg.SMTPPort > 65535 || from == "" || to == "" {
 		return errors.New("konfigurasi SMTP email tidak lengkap")
 	}
+	if strings.ContainsAny(cfg.FromEmail+cfg.ToEmail+cfg.SMTPHost, "\r\n") {
+		return errors.New("header atau host email tidak boleh mengandung karakter baris baru")
+	}
+	if !s.isSMTPHostAllowed(host) {
+		return errors.New("relay SMTP tidak diizinkan oleh konfigurasi SMTP_ALLOWED_HOSTS")
+	}
+
+	timeout := s.smtpTimeout
+	if timeout <= 0 {
+		timeout = DefaultSMTPTimeout
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	addr := net.JoinHostPort(host, strconv.Itoa(cfg.SMTPPort))
-	var auth smtp.Auth
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
+	if err != nil {
+		return errors.New("gagal terhubung ke relay SMTP")
+	}
+	defer func() { _ = conn.Close() }()
+
+	if deadline, ok := dialCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	stopCancel := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
+	defer stopCancel()
+
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return errors.New("gagal memulai sesi SMTP")
+	}
+	defer func() { _ = client.Close() }()
+
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}); err != nil {
+			return errors.New("gagal mengaktifkan STARTTLS pada relay SMTP")
+		}
+	}
 	if strings.TrimSpace(cfg.Username) != "" {
-		auth = smtp.PlainAuth("", cfg.Username, cfg.Password, host)
+		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, host)
+		if err := client.Auth(auth); err != nil {
+			return errors.New("autentikasi SMTP ditolak")
+		}
+	}
+	if err := client.Mail(from); err != nil {
+		return errors.New("alamat pengirim ditolak relay SMTP")
+	}
+	if err := client.Rcpt(to); err != nil {
+		return errors.New("alamat penerima ditolak relay SMTP")
+	}
+	wc, err := client.Data()
+	if err != nil {
+		return errors.New("gagal memulai pengiriman isi email")
 	}
 	raw := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n",
 		from, to, stripCRLF(msg.Title), msg.Body)
-	if err := smtp.SendMail(addr, auth, from, []string{to}, []byte(raw)); err != nil {
-		return errors.New("gagal mengirim email melalui server SMTP")
+	if _, err := wc.Write([]byte(raw)); err != nil {
+		_ = wc.Close()
+		return errors.New("gagal menulis isi email ke relay SMTP")
+	}
+	if err := wc.Close(); err != nil {
+		return errors.New("gagal menyelesaikan pengiriman email")
+	}
+	if err := client.Quit(); err != nil {
+		return errors.New("gagal menutup sesi SMTP")
 	}
 	return nil
 }
