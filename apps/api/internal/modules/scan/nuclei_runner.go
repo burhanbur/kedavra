@@ -28,6 +28,8 @@ const (
 	maxNucleiJSONLLines     = 512
 	maxNucleiJSONLLineBytes = 64 * 1024
 	maxNucleiOutputBytes    = 4 * 1024 * 1024
+	// findings.rule_code is VARCHAR(100); "nuclei:" uses 7 bytes, leaving 93 bytes for template ID.
+	maxNucleiTemplateIDLen  = 93
 	excludedNucleiTags      = "dos,fuzz,intrusive,bruteforce,sqli-time,rce,upload"
 )
 
@@ -53,7 +55,81 @@ var (
 		"http/cves",
 	}
 
-	nucleiTemplateIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	nucleiTemplateIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,92}$`)
+
+	// DefaultNucleiCatalog maps allowlisted curated template IDs to trusted local metadata and profiles.
+	DefaultNucleiCatalog = map[string]NucleiCatalogEntry{
+		"missing-security-headers": {
+			Category: "config",
+			OWASP:    "A02:2025",
+			Title:    "Header keamanan HTTP belum lengkap (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi kekurangan header keamanan HTTP standar pada respons aplikasi.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"ssl-weak-tls": {
+			Category: "tls",
+			OWASP:    "A04:2025",
+			Title:    "Konfigurasi TLS lemah terdeteksi (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi protokol atau konfigurasi TLS yang sudah lemah.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"expired-ssl-certificate": {
+			Category: "tls",
+			OWASP:    "A04:2025",
+			Title:    "Sertifikat TLS kedaluwarsa (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi sertifikat TLS yang sudah melewati masa berlaku.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"directory-listing": {
+			Category: "config",
+			OWASP:    "A02:2025",
+			Title:    "Directory listing aktif (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi indeks direktori yang dapat dilihat publik.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"exposed-env-file": {
+			Category: "config",
+			OWASP:    "A02:2025",
+			Title:    "Indikasi file environment terbuka (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi indikasi file konfigurasi environment dapat diakses publik.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"git-config-exposure": {
+			Category: "config",
+			OWASP:    "A02:2025",
+			Title:    "Indikasi metadata Git terbuka (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi indikasi file metadata repositori Git dapat diakses publik.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"backup-file-exposure": {
+			Category: "config",
+			OWASP:    "A02:2025",
+			Title:    "Indikasi file backup terbuka (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi indikasi file cadangan aplikasi dapat diakses publik.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"tech-detect-banner": {
+			Category: "config",
+			OWASP:    "A02:2025",
+			Title:    "Banner teknologi terungkap (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi banner versi teknologi yang terekspos pada respons.",
+			Profiles: map[string]bool{ProfileStandard: true, ProfileActive: true},
+		},
+		"CVE-2021-41773": {
+			Category: "supply_chain",
+			OWASP:    "A03:2025",
+			Title:    "Indikasi komponen rentan CVE-2021-41773 (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi indikasi paparan CVE-2021-41773 pada layanan HTTP.",
+			Profiles: map[string]bool{ProfileActive: true},
+		},
+		"CVE-2021-44228": {
+			Category: "supply_chain",
+			OWASP:    "A03:2025",
+			Title:    "Indikasi komponen rentan CVE-2021-44228 (Nuclei)",
+			Summary:  "Template terkurasi mendeteksi indikasi paparan CVE-2021-44228 pada layanan.",
+			Profiles: map[string]bool{ProfileActive: true},
+		},
+	}
 	nucleiCVEPattern        = regexp.MustCompile(`(?i)^CVE-[0-9]{4}-[0-9]{4,7}$`)
 	nucleiCWEPattern        = regexp.MustCompile(`(?i)^CWE-[0-9]{1,6}$`)
 	shellMetaChars          = ";|&$`()<>\\\"'\r\n\t "
@@ -249,6 +325,15 @@ func BuildNucleiArgs(cfg NucleiConfig, profile, targetURL string) ([]string, err
 	return args, nil
 }
 
+// NucleiCatalogEntry holds trusted local metadata for an allowlisted curated template ID.
+type NucleiCatalogEntry struct {
+	Category string
+	OWASP    string
+	Title    string
+	Summary  string
+	Profiles map[string]bool
+}
+
 type nucleiJSONLLine struct {
 	TemplateID string `json:"template-id"`
 	Info       struct {
@@ -291,9 +376,14 @@ func sanitizeNucleiOrigin(raw string) string {
 	return scheme + "://" + host
 }
 
-// ParseNucleiJSONL parses bounded JSONL output from Nuclei, strips raw request/response
-// secrets and query strings, normalizes severity & OWASP mapping, and deduplicates candidates.
-func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
+// ParseNucleiJSONL parses bounded JSONL output from Nuclei using DefaultNucleiCatalog
+// restricted to the specified scan profile. Unknown IDs, profile mismatches, and IDs
+// exceeding findings.rule_code VARCHAR(100) are skipped without aborting valid findings.
+func ParseNucleiJSONL(data []byte, profile string) ([]FindingCandidate, error) {
+	return parseNucleiJSONLWithCatalog(data, profile, DefaultNucleiCatalog)
+}
+
+func parseNucleiJSONLWithCatalog(data []byte, profile string, catalog map[string]NucleiCatalogEntry) ([]FindingCandidate, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 4096), maxNucleiJSONLLineBytes)
 
@@ -315,7 +405,15 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 			continue
 		}
 		tplID := strings.TrimSpace(rec.TemplateID)
-		if !nucleiTemplateIDPattern.MatchString(tplID) {
+		if tplID == "" || len(tplID) > maxNucleiTemplateIDLen || !nucleiTemplateIDPattern.MatchString(tplID) {
+			continue
+		}
+		entry, ok := catalog[tplID]
+		if !ok || !entry.Profiles[profile] {
+			continue
+		}
+		ruleCode := "nuclei:" + tplID
+		if len(ruleCode) > 100 {
 			continue
 		}
 		matchedOrigin := sanitizeNucleiOrigin(rec.MatchedAt)
@@ -348,22 +446,11 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 			}
 		}
 
-		category := "config"
-		owasp := "A02:2025"
-		if cveID != "" {
-			category = "supply_chain"
-			owasp = "A03:2025"
-		} else if strings.Contains(strings.ToLower(tplID), "sqli") || strings.Contains(strings.ToLower(tplID), "xss") {
-			category = "vuln"
-			owasp = "A05:2025"
-		} else if strings.Contains(strings.ToLower(tplID), "ssl") || strings.Contains(strings.ToLower(tplID), "tls") {
-			category = "tls"
-			owasp = "A04:2025"
-		}
-
-		// Strictly discard free-form info.name/info.description and URL paths.
-		title := fmt.Sprintf("Temuan terkurasi Nuclei (%s)", tplID)
-		summary := "Template terkurasi Nuclei mendeteksi indikasi masalah keamanan atau konfigurasi yang perlu diperiksa."
+		// Strictly use trusted local catalog metadata (never free-form JSONL text).
+		category := entry.Category
+		owasp := entry.OWASP
+		title := entry.Title
+		summary := entry.Summary
 		recType := strings.ToLower(strings.TrimSpace(rec.Type))
 		switch recType {
 		case "http", "dns", "ssl", "network":
@@ -389,7 +476,7 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 		}
 
 		out = append(out, FindingCandidate{
-			RuleCode:         "nuclei:" + tplID,
+			RuleCode:         ruleCode,
 			Category:         category,
 			Severity:         sev,
 			Title:            title,
@@ -399,7 +486,7 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 			OWASPCategory:    &owasp,
 			CWEID:            cwePtr,
 			AffectedURL:      affectedPtr,
-			Location:         "nuclei:" + tplID,
+			Location:         ruleCode,
 			EvidenceRedacted: marshalJSON(evMap),
 		})
 	}
@@ -408,10 +495,12 @@ func ParseNucleiJSONL(data []byte) ([]FindingCandidate, error) {
 
 // NucleiCheck executes the isolated, non-shell curated Nuclei runner for standard/active profiles.
 type NucleiCheck struct {
-	Config NucleiConfig
-	Policy ScanPolicy
-	Runner CommandRunner
-	EUID   func() int
+	Config                   NucleiConfig
+	Policy                   ScanPolicy
+	Runner                   CommandRunner
+	EUID                     func() int
+	NetworkIsolationEnforced func() bool
+	Catalog                  map[string]NucleiCatalogEntry
 }
 
 func (NucleiCheck) Key() string { return CheckKeyNucleiCurated }
@@ -428,11 +517,11 @@ func (c NucleiCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 			Details: marshalJSON(map[string]any{"enabled": false}),
 		}
 	}
-	if !strings.EqualFold(strings.TrimSpace(c.Config.EgressPolicy), "fail_closed") {
+	if c.NetworkIsolationEnforced == nil || !c.NetworkIsolationEnforced() {
 		return CheckResult{
 			Status:  CheckStatusError,
-			Summary: "Runner Nuclei diblokir karena kebijakan egress fail-closed belum aktif.",
-			Details: marshalJSON(map[string]any{"blocked": true}),
+			Summary: "Runner Nuclei diblokir karena isolasi jaringan egress fail-closed belum ditegakkan oleh runtime.",
+			Details: marshalJSON(map[string]any{"blocked": true, "network_isolation_enforced": false}),
 		}
 	}
 	if err := ValidateNucleiAllowed(input.Asset, input.ScanRun.Profile, c.Policy); err != nil {
@@ -473,7 +562,11 @@ func (c NucleiCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 	defer cancel()
 
 	rawOut, runErr := runner(runCtx, c.Config.BinaryPath, args)
-	findings, parseErr := ParseNucleiJSONL(rawOut)
+	catalog := c.Catalog
+	if catalog == nil {
+		catalog = DefaultNucleiCatalog
+	}
+	findings, parseErr := parseNucleiJSONLWithCatalog(rawOut, input.ScanRun.Profile, catalog)
 	if parseErr != nil {
 		return CheckResult{
 			Status:  CheckStatusError,

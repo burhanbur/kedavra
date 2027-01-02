@@ -320,8 +320,8 @@ func (c Config) validateSecurity() []string {
 	if c.Nuclei.Timeout < 10*time.Second || c.Nuclei.Timeout > 300*time.Second {
 		problems = append(problems, "NUCLEI_TIMEOUT harus berada pada rentang 10s-300s")
 	}
-	if c.Nuclei.Enabled && !strings.EqualFold(strings.TrimSpace(c.Nuclei.EgressPolicy), "fail_closed") {
-		problems = append(problems, "NUCLEI_ENABLED=true hanya diizinkan bila NUCLEI_SANDBOX_EGRESS_POLICY=fail_closed")
+	if c.Nuclei.Enabled {
+		problems = append(problems, "NUCLEI_ENABLED=true belum diizinkan karena isolasi jaringan egress fail-closed belum ditegakkan oleh runtime")
 	}
 	if c.AI.enabledInvalid {
 		problems = append(problems, "AI_ENABLED harus berupa boolean valid (true/false)")

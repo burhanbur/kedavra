@@ -38,17 +38,21 @@ func TestNucleiApprovalGateAndFindingDedupIntegration(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Exec("UPDATE assets SET deleted_at = NOW() WHERE id = ?", assetID) })
 
+	oversizedID := strings.Repeat("z", 110)
 	mockRunner := func(_ context.Context, _ string, _ []string) ([]byte, error) {
 		return []byte(
-			`{"template-id":"CVE-2024-99999","info":{"name":"SYNTH_API_NAME","severity":"high","description":"SYNTH_API_DESC","classification":{"cve-id":["CVE-2024-99999"]}},"matched-at":"https://nuc-prod.example.test/SYNTH_API_PATH?token=SYNTH_TOK","type":"http"}` + "\n" +
-				`{"template-id":"CVE-2024-99999","info":{"name":"Test CVE","severity":"high"},"matched-at":"https://nuc-prod.example.test/","type":"http"}`,
+			`{"template-id":"unknown-synth-template","info":{"severity":"critical"},"matched-at":"https://nuc-prod.example.test/","type":"http"}` + "\n" +
+				`{"template-id":"` + oversizedID + `","info":{"severity":"high"},"matched-at":"https://nuc-prod.example.test/","type":"http"}` + "\n" +
+				`{"template-id":"CVE-2021-41773","info":{"name":"SYNTH_API_NAME","severity":"high","description":"SYNTH_API_DESC","classification":{"cve-id":["CVE-2021-41773"]}},"matched-at":"https://nuc-prod.example.test/SYNTH_API_PATH?token=SYNTH_TOK","type":"http"}` + "\n" +
+				`{"template-id":"CVE-2021-41773","info":{"name":"Test CVE","severity":"high"},"matched-at":"https://nuc-prod.example.test/","type":"http"}`,
 		), nil
 	}
 	nucleiChk := NucleiCheck{
-		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RateLimit: 5, Timeout: 30 * time.Second, RequireNonRoot: true, EgressPolicy: "fail_closed"},
-		Policy: ScanPolicy{Environment: "production"},
-		Runner: mockRunner,
-		EUID:   func() int { return 1000 },
+		Config:                   NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RateLimit: 5, Timeout: 30 * time.Second, RequireNonRoot: true, EgressPolicy: "fail_closed"},
+		Policy:                   ScanPolicy{Environment: "production"},
+		Runner:                   mockRunner,
+		EUID:                     func() int { return 1000 },
+		NetworkIsolationEnforced: func() bool { return true },
 	}
 	svc := NewService(NewRepository(db), auditSvc, &fakeDispatcher{}, nil, []ScannerCheck{nucleiChk}, ScanPolicy{Environment: "production"}, nil)
 
@@ -74,9 +78,11 @@ func TestNucleiApprovalGateAndFindingDedupIntegration(t *testing.T) {
 	}
 
 	var fCnt int64
-	_ = db.Raw(`SELECT count(*)::bigint FROM findings WHERE asset_id = ? AND rule_code = 'nuclei:CVE-2024-99999'`, assetID).Scan(&fCnt)
-	if fCnt != 1 {
-		t.Fatalf("expected 1 deduplicated nuclei finding, got %d", fCnt)
+	_ = db.Raw(`SELECT count(*)::bigint FROM findings WHERE asset_id = ? AND rule_code = 'nuclei:CVE-2021-41773'`, assetID).Scan(&fCnt)
+	var totalCnt int64
+	_ = db.Raw(`SELECT count(*)::bigint FROM findings WHERE asset_id = ?`, assetID).Scan(&totalCnt)
+	if fCnt != 1 || totalCnt != 1 {
+		t.Fatalf("expected only 1 valid deduplicated nuclei finding, got valid=%d total=%d", fCnt, totalCnt)
 	}
 
 	// Verify synthetic free text and URL path never enter DB or API responses.
@@ -94,11 +100,11 @@ func TestNucleiApprovalGateAndFindingDedupIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read findings response failed: %v", err)
 	}
-	if fResp.StatusCode != http.StatusOK || !strings.Contains(string(fBody), "CVE-2024-99999") {
-		t.Fatalf("expected 200 containing CVE-2024-99999, got %d: %s", fResp.StatusCode, string(fBody))
+	if fResp.StatusCode != http.StatusOK || !strings.Contains(string(fBody), "CVE-2021-41773") {
+		t.Fatalf("expected 200 containing CVE-2021-41773, got %d: %s", fResp.StatusCode, string(fBody))
 	}
 	combined := fText + " " + occText + " " + string(fBody)
-	for _, marker := range []string{"SYNTH_API_NAME", "SYNTH_API_DESC", "SYNTH_API_PATH", "SYNTH_TOK"} {
+	for _, marker := range []string{"SYNTH_API_NAME", "SYNTH_API_DESC", "SYNTH_API_PATH", "SYNTH_TOK", "unknown-synth-template", oversizedID} {
 		if strings.Contains(combined, marker) {
 			t.Fatalf("synthetic Nuclei marker %q leaked into DB or API: %s", marker, combined)
 		}
@@ -121,7 +127,8 @@ func TestNucleiApprovalGateAndFindingDedupIntegration(t *testing.T) {
 			stubCalled = true
 			return nil, nil
 		},
-		EUID: func() int { return 1000 },
+		EUID:                     func() int { return 1000 },
+		NetworkIsolationEnforced: func() bool { return true },
 	}
 	revokeSvc := NewService(NewRepository(db), auditSvc, &fakeDispatcher{}, nil, []ScannerCheck{revokeFirst, guardedNuclei}, ScanPolicy{Environment: "production"}, nil)
 	run2, err := revokeSvc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileActive, Mode: ModeBlackBox}, userID, "127.0.0.1")

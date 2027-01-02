@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"errors"
 	"strings"
 	"testing"
@@ -110,21 +111,51 @@ func TestValidateNucleiAllowedEnforcesApprovalGates(t *testing.T) {
 	}
 }
 
+func TestDefaultNucleiCatalogFitsSchemaAndPattern(t *testing.T) {
+	if len(DefaultNucleiCatalog) == 0 {
+		t.Fatal("DefaultNucleiCatalog must not be empty")
+	}
+	for id, entry := range DefaultNucleiCatalog {
+		if len(id) > maxNucleiTemplateIDLen || len("nuclei:"+id) > 100 {
+			t.Fatalf("catalog ID %q exceeds rule_code VARCHAR(100)", id)
+		}
+		if !nucleiTemplateIDPattern.MatchString(id) {
+			t.Fatalf("catalog ID %q fails pattern", id)
+		}
+		if entry.Category == "" || entry.OWASP == "" || entry.Title == "" || entry.Summary == "" || len(entry.Profiles) == 0 {
+			t.Fatalf("incomplete catalog entry for %q: %+v", id, entry)
+		}
+	}
+}
+
 func TestParseNucleiJSONLDedupAndRedactsRawBodies(t *testing.T) {
-	line1 := `{"template-id":"CVE-2024-12345","info":{"name":"SYNTH_FREE_TITLE","severity":"high","description":"SYNTH_FREE_DESC","classification":{"cve-id":["CVE-2024-12345"],"cwe-id":["CWE-79"]}},"matched-at":"https://stg.example.test/SYNTH_SECRET_PATH?token=SYNTH_QUERY_SECRET#frag","type":"http","request":"GET /secret HTTP/1.1\nAuthorization: Bearer SYNTH_RAW_REQ","response":"SYNTH_RAW_RESP","curl-command":"curl -H SYNTH_CURL","extracted-results":["SYNTH_EXTRACTED"]}`
-	line2 := `{"template-id":"CVE-2024-12345","info":{"name":"Other","severity":"high"},"matched-at":"https://stg.example.test/other?other=1","type":"http"}`
+	oversizedID := strings.Repeat("a", 110)
+	lineUnknown := `{"template-id":"unknown-synth-template","info":{"severity":"critical"},"matched-at":"https://stg.example.test/","type":"http"}`
+	lineOversized := fmt.Sprintf(`{"template-id":"%s","info":{"severity":"high"},"matched-at":"https://stg.example.test/","type":"http"}`, oversizedID)
+	line1 := `{"template-id":"CVE-2021-41773","info":{"name":"SYNTH_FREE_TITLE","severity":"high","description":"SYNTH_FREE_DESC","classification":{"cve-id":["CVE-2021-41773"],"cwe-id":["CWE-79"]}},"matched-at":"https://stg.example.test/SYNTH_SECRET_PATH?token=SYNTH_QUERY_SECRET#frag","type":"http","request":"GET /secret HTTP/1.1\nAuthorization: Bearer SYNTH_RAW_REQ","response":"SYNTH_RAW_RESP","curl-command":"curl -H SYNTH_CURL","extracted-results":["SYNTH_EXTRACTED"]}`
+	line2 := `{"template-id":"CVE-2021-41773","info":{"name":"Other","severity":"high"},"matched-at":"https://stg.example.test/other?other=1","type":"http"}`
+	lineStd := `{"template-id":"missing-security-headers","info":{"severity":"low"},"matched-at":"https://stg.example.test/","type":"http"}`
 	lineBad := `not-json`
 
-	findings, err := ParseNucleiJSONL([]byte(strings.Join([]string{line1, line2, lineBad}, "\n")))
+	findings, err := ParseNucleiJSONL([]byte(strings.Join([]string{lineUnknown, lineOversized, line1, line2, lineBad}, "\n")), ProfileActive)
 	if err != nil {
-		t.Fatalf("ParseNucleiJSONL failed: %v", err)
+		t.Fatalf("ParseNucleiJSONL active failed: %v", err)
 	}
 	if len(findings) != 1 {
-		t.Fatalf("expected 1 deduplicated finding, got %d", len(findings))
+		t.Fatalf("expected 1 deduplicated valid active finding, got %d: %+v", len(findings), findings)
 	}
 	f := findings[0]
-	if f.OWASPCategory == nil || *f.OWASPCategory != "A03:2025" || f.Severity != SeverityHigh {
+	if f.RuleCode != "nuclei:CVE-2021-41773" || len(f.RuleCode) > 100 || f.OWASPCategory == nil || *f.OWASPCategory != "A03:2025" || f.Severity != SeverityHigh {
 		t.Fatalf("unexpected finding classification: %+v", f)
+	}
+
+	// Standard profile must reject active-only CVE-2021-41773 while accepting missing-security-headers.
+	stdFindings, err := ParseNucleiJSONL([]byte(strings.Join([]string{lineUnknown, lineOversized, line1, lineStd}, "\n")), ProfileStandard)
+	if err != nil {
+		t.Fatalf("ParseNucleiJSONL standard failed: %v", err)
+	}
+	if len(stdFindings) != 1 || stdFindings[0].RuleCode != "nuclei:missing-security-headers" {
+		t.Fatalf("expected only missing-security-headers for standard profile, got %+v", stdFindings)
 	}
 	combined := f.Title + " " + f.SummaryPlain + " " + *f.AffectedURL + " " + string(f.EvidenceRedacted)
 	for _, secret := range []string{"SYNTH_FREE_TITLE", "SYNTH_FREE_DESC", "SYNTH_SECRET_PATH", "SYNTH_QUERY_SECRET", "SYNTH_RAW_REQ", "SYNTH_RAW_RESP", "SYNTH_CURL", "SYNTH_EXTRACTED"} {
@@ -145,19 +176,30 @@ func TestNucleiCheckDisabledNonRootAndMockExecution(t *testing.T) {
 		t.Fatalf("expected skipped when disabled, got %s", disabled.Status)
 	}
 
-	noEgress := NucleiCheck{
-		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true, EgressPolicy: ""},
+	// Self-declared EgressPolicy="fail_closed" alone MUST NOT allow launching a local stub process.
+	stubDir := t.TempDir()
+	marker := filepath.Join(stubDir, "stub-ran")
+	stubBin := filepath.Join(stubDir, "nuclei-stub")
+	if err := os.WriteFile(stubBin, []byte("#!/bin/sh\ntouch "+marker+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write stub binary failed: %v", err)
+	}
+	noIsolation := NucleiCheck{
+		Config: NucleiConfig{Enabled: true, BinaryPath: stubBin, TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true, EgressPolicy: "fail_closed"},
 		Policy: ScanPolicy{Environment: "staging"},
 		EUID:   func() int { return 1000 },
 	}.Run(context.Background(), in)
-	if noEgress.Status != CheckStatusError {
-		t.Fatalf("expected error without fail_closed egress policy, got %s", noEgress.Status)
+	if noIsolation.Status != CheckStatusError {
+		t.Fatalf("expected error without enforced network isolation, got %s", noIsolation.Status)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("local stub process MUST NOT execute when network isolation is not enforced")
 	}
 
 	rootCheck := NucleiCheck{
-		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true, EgressPolicy: "fail_closed"},
-		Policy: ScanPolicy{Environment: "staging"},
-		EUID:   func() int { return 0 },
+		Config:                   NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RequireNonRoot: true, EgressPolicy: "fail_closed"},
+		Policy:                   ScanPolicy{Environment: "staging"},
+		EUID:                     func() int { return 0 },
+		NetworkIsolationEnforced: func() bool { return true },
 	}.Run(context.Background(), in)
 	if rootCheck.Status != CheckStatusError {
 		t.Fatalf("expected error when running as root, got %s", rootCheck.Status)
@@ -174,13 +216,14 @@ func TestNucleiCheckDisabledNonRootAndMockExecution(t *testing.T) {
 	var capturedBin string
 	var capturedArgs []string
 	mockRes := NucleiCheck{
-		Config: NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RateLimit: 5, Timeout: 30 * time.Second, RequireNonRoot: true, EgressPolicy: "fail_closed"},
-		Policy: ScanPolicy{Environment: "staging"},
-		EUID:   func() int { return 1000 },
+		Config:                   NucleiConfig{Enabled: true, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: DefaultNucleiTemplateDir, RateLimit: 5, Timeout: 30 * time.Second, RequireNonRoot: true, EgressPolicy: "fail_closed"},
+		Policy:                   ScanPolicy{Environment: "staging"},
+		EUID:                     func() int { return 1000 },
+		NetworkIsolationEnforced: func() bool { return true },
 		Runner: func(_ context.Context, bin string, args []string) ([]byte, error) {
 			capturedBin = bin
 			capturedArgs = args
-			return []byte(`{"template-id":"laravel-debug-mode","info":{"name":"Laravel Debug Mode","severity":"medium"},"matched-at":"https://stg.example.test/","type":"http"}`), nil
+			return []byte(`{"template-id":"missing-security-headers","info":{"severity":"medium"},"matched-at":"https://stg.example.test/","type":"http"}`), nil
 		},
 	}.Run(context.Background(), in)
 	if mockRes.Status != CheckStatusWarning || len(mockRes.Findings) != 1 {
