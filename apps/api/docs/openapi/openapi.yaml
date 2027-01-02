@@ -1403,6 +1403,142 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/checklist-templates:
+    get:
+      tags: [Assessments]
+      summary: Daftar template checklist OWASP Top 10:2025 (assessments.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: framework, in: query, schema: { type: string, default: owasp-2025 } }
+      responses:
+        "200":
+          description: Daftar template checklist
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/assessments:
+    get:
+      tags: [Assessments]
+      summary: Daftar assessment OWASP per aset (assessments.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [Assessments]
+      summary: Buat sesi assessment OWASP Top 10:2025 (assessments.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateAssessmentInput" }
+      responses:
+        "201":
+          description: Assessment dibuat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/owasp-coverage:
+    get:
+      tags: [Assessments]
+      summary: Ringkasan cakupan 10/10 OWASP Top 10:2025 per aset (assessments.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Ringkasan cakupan OWASP
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assessments/{id}:
+    get:
+      tags: [Assessments]
+      summary: Detail assessment dan seluruh item checklist (assessments.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Detail assessment
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    patch:
+      tags: [Assessments]
+      summary: Perbarui status/mode/catatan assessment (assessments.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAssessmentInput" }
+      responses:
+        "200":
+          description: Assessment diperbarui
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    delete:
+      tags: [Assessments]
+      summary: Hapus assessment (assessments.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Assessment dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assessments/{id}/items/{itemId}:
+    patch:
+      tags: [Assessments]
+      summary: Perbarui status/catatan/evidence URL item checklist (assessments.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateAssessmentItemInput" }
+      responses:
+        "200":
+          description: Item checklist diperbarui
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assessments/{id}/items/{itemId}/promote:
+    post:
+      tags: [Assessments]
+      summary: Promosikan item fail menjadi temuan manual (assessments.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: itemId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Item sudah tertaut ke temuan manual
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+        "201":
+          description: Temuan manual baru dibuat
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
@@ -2284,3 +2420,23 @@ components:
             data:
               type: array
               items: { $ref: "#/components/schemas/AIAnalysis" }
+    CreateAssessmentInput:
+      type: object
+      properties:
+        mode: { type: string, enum: [black_box, grey_box, white_box], default: black_box }
+        framework: { type: string, enum: [owasp-2025], default: owasp-2025 }
+        scan_run_id: { type: string, format: uuid, nullable: true }
+        summary_notes: { type: string, maxLength: 2000, nullable: true }
+    UpdateAssessmentInput:
+      type: object
+      properties:
+        mode: { type: string, enum: [black_box, grey_box, white_box] }
+        status: { type: string, enum: [draft, in_progress, completed] }
+        summary_notes: { type: string, maxLength: 2000, nullable: true }
+    UpdateAssessmentItemInput:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [not_started, pass, fail, not_applicable] }
+        notes: { type: string, maxLength: 2000, nullable: true }
+        evidence_url: { type: string, maxLength: 512, nullable: true }

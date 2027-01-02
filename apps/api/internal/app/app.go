@@ -10,6 +10,7 @@ import (
 	httptransport "github.com/bmafazi/kedavra/apps/api/internal/http"
 	httpmiddleware "github.com/bmafazi/kedavra/apps/api/internal/http/middleware"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/ai"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/assessment"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
@@ -105,6 +106,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		_ = platformdatabase.Close(db)
 		return nil, err
 	}
+	assessmentHandler := assessment.NewHandler(
+		assessment.NewService(assessment.NewRepository(db), auditLogService),
+		validator,
+	)
 	aiHandler := ai.NewHandler(
 		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
 		validator,
@@ -133,6 +138,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Verification:      verificationHandler,
 		Scan:              scanHandler,
 		AI:                aiHandler,
+		Assessment:        assessmentHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

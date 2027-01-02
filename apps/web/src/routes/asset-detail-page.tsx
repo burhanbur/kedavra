@@ -17,6 +17,7 @@ import {
   useAsset,
   useDeleteAsset,
 } from '@/features/assets'
+import { AssetAssessmentsPanel } from '@/features/assessments/components/asset-assessments-panel'
 import { AssetBaselinesPanel } from '@/features/baselines/components/asset-baselines-panel'
 import {
   FindingStatusBadge,
@@ -28,7 +29,7 @@ import { useFindings } from '@/features/findings/hooks/use-findings'
 import { AssetScansPanel } from '@/features/scans/components/asset-scans-panel'
 import { cn } from '@/lib/utils'
 
-type AssetTab = 'overview' | 'scans' | 'baselines' | 'findings'
+type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'findings'
 
 export function AssetDetailPage() {
   const navigate = useNavigate()
@@ -52,6 +53,7 @@ export function AssetDetailPage() {
     { id: 'overview', label: 'Ringkasan & Verifikasi' },
     { id: 'scans', label: 'Scan Keamanan' },
     { id: 'baselines', label: 'Baseline Halaman' },
+    { id: 'checklist', label: 'Checklist OWASP' },
     {
       id: 'findings',
       label: `Temuan (${findingsQuery.data?.meta.total ?? 0})`,
@@ -251,6 +253,10 @@ export function AssetDetailPage() {
 
             {activeTab === 'baselines' ? (
               <AssetBaselinesPanel assetId={query.data.id} />
+            ) : null}
+
+            {activeTab === 'checklist' ? (
+              <AssetAssessmentsPanel assetId={query.data.id} />
             ) : null}
 
             {activeTab === 'findings' ? (
