@@ -36,6 +36,8 @@ type Config struct {
 type StorageConfig struct {
 	EvidenceDir      string
 	EvidenceMaxBytes int64
+	ReportDir        string
+	ReportMaxBytes   int64
 }
 
 type AppConfig struct {
@@ -225,6 +227,8 @@ func Load() (Config, error) {
 		Storage: StorageConfig{
 			EvidenceDir:      envString("EVIDENCE_STORAGE_DIR", "./storage/finding-evidences"),
 			EvidenceMaxBytes: int64(envInt("EVIDENCE_MAX_BYTES", 2*1024*1024)),
+			ReportDir:        envString("REPORT_STORAGE_DIR", "./storage/reports"),
+			ReportMaxBytes:   int64(envInt("REPORT_MAX_BYTES", 5*1024*1024)),
 		},
 		Crypto: CryptoConfig{
 			MasterKey: os.Getenv("KEDAVRA_MASTER_KEY"),
@@ -285,6 +289,12 @@ func (c Config) validateApplication() []string {
 	}
 	if c.Storage.EvidenceMaxBytes < 1 || c.Storage.EvidenceMaxBytes > int64(c.App.BodyLimit) {
 		problems = append(problems, "EVIDENCE_MAX_BYTES harus di antara 1 dan APP_BODY_LIMIT")
+	}
+	if strings.TrimSpace(c.Storage.ReportDir) == "" {
+		problems = append(problems, "REPORT_STORAGE_DIR wajib diisi")
+	}
+	if c.Storage.ReportMaxBytes < 1 || c.Storage.ReportMaxBytes > 50*1024*1024 {
+		problems = append(problems, "REPORT_MAX_BYTES harus berada pada rentang 1-52428800")
 	}
 	return problems
 }

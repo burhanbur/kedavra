@@ -17,6 +17,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/findingcollab"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/report"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
@@ -131,8 +132,17 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		_ = platformdatabase.Close(db)
 		return nil, err
 	}
-	assessmentHandler := assessment.NewHandler(
-		assessment.NewService(assessment.NewRepository(db), auditLogService),
+	assessmentService := assessment.NewService(assessment.NewRepository(db), auditLogService)
+	assessmentHandler := assessment.NewHandler(assessmentService, validator)
+	reportStore, err := storage.NewReportLocal(cfg.Storage.ReportDir, cfg.Storage.ReportMaxBytes)
+	if err != nil {
+		_ = queueClient.Close()
+		_ = redisClient.Close()
+		_ = platformdatabase.Close(db)
+		return nil, err
+	}
+	reportHandler := report.NewHandler(
+		report.NewService(report.NewRepository(db), auditLogService, assessmentService, reportStore, logger),
 		validator,
 	)
 	aiHandler := ai.NewHandler(
@@ -166,6 +176,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Assessment:        assessmentHandler,
 		FindingCollab:     findingCollabHandler,
 		GreyBox:           greyboxHandler,
+		Report:            reportHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,
