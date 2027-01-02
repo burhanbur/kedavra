@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -146,6 +147,51 @@ kunjungi https://evil.example/spam?a=1`
 	}
 }
 
+func TestOllamaClientIgnoresProcessProxy(t *testing.T) {
+	proxyHit := false
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		proxyHit = true
+		http.Error(w, "proxy must not be used", http.StatusBadGateway)
+	}))
+	defer proxySrv.Close()
+
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	t.Setenv("ALL_PROXY", proxySrv.URL)
+	t.Setenv("NO_PROXY", "")
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"{}"}}`))
+	}))
+	defer ollamaSrv.Close()
+
+	// Use a non-loopback hostname so http.ProxyFromEnvironment would normally route via HTTP_PROXY.
+	client, err := NewOllamaClient(Config{Enabled: true, BaseURL: "http://ollama.internal.invalid:11434", Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("NewOllamaClient failed: %v", err)
+	}
+	tr, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil {
+		t.Fatalf("expected *http.Transport with Proxy: nil, got %#v", client.httpClient.Transport)
+	}
+	var dialedAddr string
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialedAddr = addr
+		var d net.Dialer
+		return d.DialContext(ctx, network, strings.TrimPrefix(ollamaSrv.URL, "http://"))
+	}
+	if _, err := client.Chat(context.Background(), "sys", "usr"); err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if proxyHit {
+		t.Fatal("process proxy must never be contacted for Ollama requests")
+	}
+	if dialedAddr != "ollama.internal.invalid:11434" {
+		t.Fatalf("expected direct dial to ollama.internal.invalid:11434, got %q", dialedAddr)
+	}
+}
+
 func TestStrictOutputParsers(t *testing.T) {
 	validExplain := `{"summary_plain":"Header keamanan hilang","impact_plain":"Browser rentan XSS","remediation_steps":["Tambahkan CSP","Tambahkan HSTS"],"confidence":0.85}`
 	out, err := ParseFindingExplainOutput(validExplain)
@@ -156,11 +202,28 @@ func TestStrictOutputParsers(t *testing.T) {
 		t.Fatalf("unexpected parsed output: %+v", out)
 	}
 
+	zeroExplain, err := ParseFindingExplainOutput(`{"summary_plain":"Header <b>hilang</b> password=SYNTH_OUT_1","impact_plain":"Bahaya <script>alert(1)</script> https://evil.example","remediation_steps":["Pasang token=SYNTH_TOK_2"],"confidence":0}`)
+	if err != nil || zeroExplain.Confidence != 0 {
+		t.Fatalf("expected confidence 0 valid, got %+v err=%v", zeroExplain, err)
+	}
+	for _, bad := range []string{"<b>", "<script", "alert(", "SYNTH_OUT_1", "SYNTH_TOK_2", "https://evil.example"} {
+		if strings.Contains(zeroExplain.SummaryPlain, bad) || strings.Contains(zeroExplain.ImpactPlain, bad) || strings.Contains(zeroExplain.RemediationSteps[0], bad) {
+			t.Fatalf("output sanitization leaked %q: %+v", bad, zeroExplain)
+		}
+	}
+
 	badExplains := []string{
 		`not json`,
 		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":["a"],"confidence":0.5,"extra":true}`,
 		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":["a"],"confidence":1.5}`,
 		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":[],"confidence":0.5}`,
+		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":["a"]}`,
+		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":["a"],"confidence":null}`,
+		`{"summary_plain":null,"impact_plain":"ok","remediation_steps":["a"],"confidence":0.5}`,
+		`{"summary_plain":"ok","impact_plain":null,"remediation_steps":["a"],"confidence":0.5}`,
+		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":null,"confidence":0.5}`,
+		`{"summary_plain":"ok","impact_plain":"ok","remediation_steps":[null],"confidence":0.5}`,
+		`{"summary_plain":"<script>x()</script>","impact_plain":"ok","remediation_steps":["a"],"confidence":0.5}`,
 		validExplain + ` {"trailing":1}`,
 	}
 	for _, raw := range badExplains {
@@ -175,10 +238,23 @@ func TestStrictOutputParsers(t *testing.T) {
 		t.Fatalf("expected valid judol output, got %+v err=%v", jo, err)
 	}
 
+	emptyRemJudol, err := ParseJudolSecondOpinionOutput(`{"verdict":"inconclusive","confidence":0,"summary_plain":"Perlu cek manual token=SYNTH_J_1","remediation_suggestion":""}`)
+	if err != nil || emptyRemJudol.Confidence != 0 || emptyRemJudol.RemediationSuggestion != "" {
+		t.Fatalf("expected confidence 0 & empty remediation_suggestion valid, got %+v err=%v", emptyRemJudol, err)
+	}
+	if strings.Contains(emptyRemJudol.SummaryPlain, "SYNTH_J_1") {
+		t.Fatalf("judol output leaked synthetic secret: %+v", emptyRemJudol)
+	}
+
 	badJudols := []string{
 		`{"verdict":"auto_resolve","confidence":0.5,"summary_plain":"x","remediation_suggestion":""}`,
 		`{"verdict":"likely_benign","confidence":-0.1,"summary_plain":"x","remediation_suggestion":""}`,
 		`{"verdict":"inconclusive","confidence":0.5,"summary_plain":"","remediation_suggestion":""}`,
+		`{"verdict":"inconclusive","confidence":0.5,"summary_plain":"x"}`,
+		`{"verdict":"inconclusive","confidence":0.5,"summary_plain":"x","remediation_suggestion":null}`,
+		`{"verdict":"inconclusive","confidence":null,"summary_plain":"x","remediation_suggestion":""}`,
+		`{"verdict":null,"confidence":0.5,"summary_plain":"x","remediation_suggestion":""}`,
+		`{"confidence":0.5,"summary_plain":"x","remediation_suggestion":""}`,
 		`{"verdict":"likely_spam","confidence":0.5,"summary_plain":"x","remediation_suggestion":"","tool_call":"rm"}`,
 	}
 	for _, raw := range badJudols {

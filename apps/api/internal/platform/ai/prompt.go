@@ -21,7 +21,7 @@ const (
 )
 
 var (
-	secretAssignPattern = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|api[_-]?key|cookie|authorization)\s*[:=]\s*\S+`)
+	secretAssignPattern = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|api[_-]?key|cookie|authorization)\s*[:=]\s*(?:bearer\s+)?\S+`)
 	rawURLPattern       = regexp.MustCompile(`(?i)https?://\S+`)
 )
 
@@ -131,58 +131,107 @@ func decodeStrictJSON(raw string, dst any) error {
 	return nil
 }
 
+type rawFindingExplainOutput struct {
+	SummaryPlain     *string    `json:"summary_plain"`
+	ImpactPlain      *string    `json:"impact_plain"`
+	RemediationSteps *[]*string `json:"remediation_steps"`
+	Confidence       *float64   `json:"confidence"`
+}
+
+type rawJudolSecondOpinionOutput struct {
+	Verdict               *string  `json:"verdict"`
+	Confidence            *float64 `json:"confidence"`
+	SummaryPlain          *string  `json:"summary_plain"`
+	RemediationSuggestion *string  `json:"remediation_suggestion"`
+}
+
 func ParseFindingExplainOutput(raw string) (FindingExplainOutput, error) {
-	var out FindingExplainOutput
-	if err := decodeStrictJSON(raw, &out); err != nil {
+	var in rawFindingExplainOutput
+	if err := decodeStrictJSON(raw, &in); err != nil {
 		return FindingExplainOutput{}, err
 	}
-	out.SummaryPlain = strings.TrimSpace(out.SummaryPlain)
-	out.ImpactPlain = strings.TrimSpace(out.ImpactPlain)
-	if out.SummaryPlain == "" || len([]rune(out.SummaryPlain)) > 1200 {
+	if in.SummaryPlain == nil || in.ImpactPlain == nil || in.RemediationSteps == nil || in.Confidence == nil {
+		return FindingExplainOutput{}, fmt.Errorf("%w: field wajib tidak boleh kosong atau null", ErrInvalidOutput)
+	}
+	rawSummary := strings.TrimSpace(*in.SummaryPlain)
+	rawImpact := strings.TrimSpace(*in.ImpactPlain)
+	if rawSummary == "" || len([]rune(rawSummary)) > 1200 {
 		return FindingExplainOutput{}, fmt.Errorf("%w: summary_plain tidak valid", ErrInvalidOutput)
 	}
-	if out.ImpactPlain == "" || len([]rune(out.ImpactPlain)) > 1000 {
+	if rawImpact == "" || len([]rune(rawImpact)) > 1000 {
 		return FindingExplainOutput{}, fmt.Errorf("%w: impact_plain tidak valid", ErrInvalidOutput)
 	}
-	if out.Confidence < 0 || out.Confidence > 1 {
+	conf := *in.Confidence
+	if conf < 0 || conf > 1 {
 		return FindingExplainOutput{}, fmt.Errorf("%w: confidence harus di antara 0 dan 1", ErrInvalidOutput)
 	}
-	if len(out.RemediationSteps) == 0 || len(out.RemediationSteps) > 8 {
+	steps := *in.RemediationSteps
+	if len(steps) == 0 || len(steps) > 8 {
 		return FindingExplainOutput{}, fmt.Errorf("%w: remediation_steps harus berisi 1-8 langkah", ErrInvalidOutput)
 	}
-	cleaned := make([]string, 0, len(out.RemediationSteps))
-	for _, step := range out.RemediationSteps {
-		s := strings.TrimSpace(step)
-		if s == "" || len([]rune(s)) > 300 {
+	summary := SanitizeUntrustedInput(rawSummary, 1200)
+	impact := SanitizeUntrustedInput(rawImpact, 1000)
+	if summary == "" || impact == "" {
+		return FindingExplainOutput{}, fmt.Errorf("%w: teks keluaran tidak valid setelah sanitasi", ErrInvalidOutput)
+	}
+	cleaned := make([]string, 0, len(steps))
+	for _, stepPtr := range steps {
+		if stepPtr == nil {
+			return FindingExplainOutput{}, fmt.Errorf("%w: langkah perbaikan tidak boleh null", ErrInvalidOutput)
+		}
+		rawStep := strings.TrimSpace(*stepPtr)
+		if rawStep == "" || len([]rune(rawStep)) > 300 {
 			return FindingExplainOutput{}, fmt.Errorf("%w: langkah perbaikan tidak valid", ErrInvalidOutput)
+		}
+		s := SanitizeUntrustedInput(rawStep, 300)
+		if s == "" {
+			return FindingExplainOutput{}, fmt.Errorf("%w: langkah perbaikan kosong setelah sanitasi", ErrInvalidOutput)
 		}
 		cleaned = append(cleaned, s)
 	}
-	out.RemediationSteps = cleaned
-	return out, nil
+	return FindingExplainOutput{
+		SummaryPlain:     summary,
+		ImpactPlain:      impact,
+		RemediationSteps: cleaned,
+		Confidence:       conf,
+	}, nil
 }
 
 func ParseJudolSecondOpinionOutput(raw string) (JudolSecondOpinionOutput, error) {
-	var out JudolSecondOpinionOutput
-	if err := decodeStrictJSON(raw, &out); err != nil {
+	var in rawJudolSecondOpinionOutput
+	if err := decodeStrictJSON(raw, &in); err != nil {
 		return JudolSecondOpinionOutput{}, err
 	}
-	out.Verdict = strings.ToLower(strings.TrimSpace(out.Verdict))
-	switch out.Verdict {
+	if in.Verdict == nil || in.Confidence == nil || in.SummaryPlain == nil || in.RemediationSuggestion == nil {
+		return JudolSecondOpinionOutput{}, fmt.Errorf("%w: field wajib tidak boleh kosong atau null", ErrInvalidOutput)
+	}
+	verdict := strings.ToLower(strings.TrimSpace(*in.Verdict))
+	switch verdict {
 	case "likely_spam", "likely_benign", "inconclusive":
 	default:
 		return JudolSecondOpinionOutput{}, fmt.Errorf("%w: verdict tidak valid", ErrInvalidOutput)
 	}
-	if out.Confidence < 0 || out.Confidence > 1 {
+	conf := *in.Confidence
+	if conf < 0 || conf > 1 {
 		return JudolSecondOpinionOutput{}, fmt.Errorf("%w: confidence harus di antara 0 dan 1", ErrInvalidOutput)
 	}
-	out.SummaryPlain = strings.TrimSpace(out.SummaryPlain)
-	out.RemediationSuggestion = strings.TrimSpace(out.RemediationSuggestion)
-	if out.SummaryPlain == "" || len([]rune(out.SummaryPlain)) > 1200 {
+	rawSummary := strings.TrimSpace(*in.SummaryPlain)
+	rawRemediation := strings.TrimSpace(*in.RemediationSuggestion)
+	if rawSummary == "" || len([]rune(rawSummary)) > 1200 {
 		return JudolSecondOpinionOutput{}, fmt.Errorf("%w: summary_plain tidak valid", ErrInvalidOutput)
 	}
-	if len([]rune(out.RemediationSuggestion)) > 1200 {
+	if len([]rune(rawRemediation)) > 1200 {
 		return JudolSecondOpinionOutput{}, fmt.Errorf("%w: remediation_suggestion terlalu panjang", ErrInvalidOutput)
 	}
-	return out, nil
+	summary := SanitizeUntrustedInput(rawSummary, 1200)
+	if summary == "" {
+		return JudolSecondOpinionOutput{}, fmt.Errorf("%w: summary_plain kosong setelah sanitasi", ErrInvalidOutput)
+	}
+	remediation := SanitizeUntrustedInput(rawRemediation, 1200)
+	return JudolSecondOpinionOutput{
+		Verdict:               verdict,
+		Confidence:            conf,
+		SummaryPlain:          summary,
+		RemediationSuggestion: remediation,
+	}, nil
 }

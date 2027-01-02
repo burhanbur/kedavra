@@ -13,6 +13,8 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
+	sharedvalidation "github.com/bmafazi/kedavra/apps/api/internal/shared/validation"
+	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
 	"gorm.io/driver/postgres"
@@ -210,6 +212,60 @@ func TestAIAnalysesConstraintsAndWorkflowIntegration(t *testing.T) {
 	badDone, _ := badSvc.Get(context.Background(), badQueued.ID.String())
 	if badDone.Status != StatusFailed {
 		t.Fatalf("expected failed status on bad schema, got %s", badDone.Status)
+	}
+
+	// 4b. Output sanitization: synthetic HTML/secret/URL from mock Ollama must not enter DB or API response.
+	dirtyOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":{"role":"assistant","content":"{\"summary_plain\":\"Ringkasan <b>uji</b> <script>evil()</script> password=SYNTH_DB_SECRET_777\",\"impact_plain\":\"Dampak token:SYNTH_DB_TOK_666 https://dirty.example/p\",\"remediation_steps\":[\"Hapus api_key=SYNTH_STEP_KEY_555\"],\"confidence\":0}"}}`))
+	}))
+	defer dirtyOllama.Close()
+
+	dirtyClient, _ := platformai.NewOllamaClient(platformai.Config{Enabled: true, BaseURL: dirtyOllama.URL, Timeout: 5 * time.Second})
+	dirtySvc := NewService(repo, auditSvc, disp, dirtyClient, 5*time.Second, nil)
+	dirtyQueued, err := dirtySvc.RequestForFinding(context.Background(), findingID.String(), RequestAnalysisInput{Kind: KindFindingExplain}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("RequestForFinding dirty setup failed: %v", err)
+	}
+	dirtyPayload, _ := json.Marshal(JobPayload{AnalysisID: dirtyQueued.ID.String()})
+	if err := dirtySvc.WorkerHandler()(context.Background(), asynq.NewTask(TaskAIAnalyze, dirtyPayload)); err != nil {
+		t.Fatalf("worker dirty output failed: %v", err)
+	}
+	var dbRow struct {
+		SummaryPlain          string
+		RemediationSuggestion string
+		StructuredOutput      string
+		Confidence            float64
+	}
+	if err := db.Raw(`SELECT COALESCE(summary_plain, '') AS summary_plain, COALESCE(remediation_suggestion, '') AS remediation_suggestion, structured_output::text AS structured_output, confidence FROM ai_analyses WHERE id = ?`, dirtyQueued.ID).Scan(&dbRow).Error; err != nil {
+		t.Fatalf("read dirty row from db: %v", err)
+	}
+	if dbRow.Confidence != 0 {
+		t.Fatalf("expected stored confidence 0, got %v", dbRow.Confidence)
+	}
+	apiApp := fiber.New()
+	RegisterRoutes(apiApp.Group("/api/v1"), NewHandler(dirtySvc, sharedvalidation.New()), func(c *fiber.Ctx) error { return c.Next() }, func(string) fiber.Handler { return func(c *fiber.Ctx) error { return c.Next() } })
+	apiResp, err := apiApp.Test(httptest.NewRequest(http.MethodGet, "/api/v1/ai-analyses/"+dirtyQueued.ID.String(), nil))
+	if err != nil {
+		t.Fatalf("API GET failed: %v", err)
+	}
+	var apiBodyRaw strings.Builder
+	buf := make([]byte, 4096)
+	for {
+		n, rerr := apiResp.Body.Read(buf)
+		if n > 0 {
+			apiBodyRaw.Write(buf[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	apiBody := apiBodyRaw.String()
+	combined := dbRow.SummaryPlain + " " + dbRow.RemediationSuggestion + " " + dbRow.StructuredOutput + " " + apiBody
+	for _, forbidden := range []string{"<script", "evil()", "<b>", "SYNTH_DB_SECRET_777", "SYNTH_DB_TOK_666", "SYNTH_STEP_KEY_555", "https://dirty.example"} {
+		if strings.Contains(combined, forbidden) {
+			t.Fatalf("synthetic value %q leaked into DB or API response: %s", forbidden, combined)
+		}
 	}
 
 	// 5. Verify audit log rows exist and contain only safe redacted metadata.

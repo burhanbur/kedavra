@@ -90,12 +90,21 @@ func NewOllamaClient(cfg Config) (*OllamaClient, error) {
 		}
 		baseURL = validated
 	}
+	var transport *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = dt.Clone()
+	} else {
+		transport = &http.Transport{}
+	}
+	// Explicitly disable process/environment proxies for local Ollama requests.
+	transport.Proxy = nil
 	return &OllamaClient{
 		enabled: cfg.Enabled,
 		baseURL: strings.TrimRight(baseURL, "/"),
 		model:   model,
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: transport,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return ErrRedirectRejected
 			},
