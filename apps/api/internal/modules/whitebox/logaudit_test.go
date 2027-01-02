@@ -204,6 +204,29 @@ func TestRedactLogLine_JSONAndHTTPCredentials(t *testing.T) {
 		}
 	}
 
+	// Regression: JSON nested deeper than max depth (depth > 6) must fail closed as [REDACTED].
+	deep := map[string]any{"secret": "SYNTH_DEEP_SECRET"}
+	for i := 0; i < 8; i++ {
+		deep = map[string]any{"nested": deep}
+	}
+	deep["path"] = "/uploads/deep.php"
+	deep["status"] = 500
+	deepBytes, err := json.Marshal(deep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deep1, deepC1 := RedactLogLine(string(deepBytes))
+	if deepC1 == 0 || strings.Contains(deep1, "SYNTH_DEEP_SECRET") || !json.Valid([]byte(deep1)) {
+		t.Fatalf("deep JSON leaked secret or became invalid (c1=%d): %s", deepC1, deep1)
+	}
+	if !strings.Contains(deep1, `"/uploads/deep.php"`) || !strings.Contains(deep1, `"status":500`) {
+		t.Fatalf("deep JSON lost top-level path/status: %s", deep1)
+	}
+	deep2, deepC2 := RedactLogLine(deep1)
+	if deep2 != deep1 || deepC2 != 0 {
+		t.Fatalf("deep JSON redaction not idempotent (c2=%d): %s", deepC2, deep2)
+	}
+
 	// Cross-stage analysis test: feed Unicode + quoted-secret JSON lines directly through AnalyzeLogs.
 	// Set-Cookie redacted, path/status preserved, expected anomalies detected.
 	preRedacted1, _ := RedactLogLine(jsonLines[0])

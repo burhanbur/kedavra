@@ -427,7 +427,10 @@ function redactTextSecretsOnly(text: string): { output: string; count: number } 
 }
 
 function redactJsonValue(value: unknown, depth: number): { value: unknown; count: number } {
-  if (depth > 6) return { value, count: 0 }
+  if (depth > 6) {
+    if (value === '[REDACTED]') return { value, count: 0 }
+    return { value: '[REDACTED]', count: 1 }
+  }
   if (Array.isArray(value)) {
     let count = 0
     const next = value.map((item) => {

@@ -512,7 +512,10 @@ func tryDecodeJSONObject(s string) (map[string]any, bool) {
 
 func redactJSONValue(v any, depth int) (any, int) {
 	if depth > 6 {
-		return v, 0
+		if sv, ok := v.(string); ok && sv == "[REDACTED]" {
+			return v, 0
+		}
+		return "[REDACTED]", 1
 	}
 	switch x := v.(type) {
 	case map[string]any:

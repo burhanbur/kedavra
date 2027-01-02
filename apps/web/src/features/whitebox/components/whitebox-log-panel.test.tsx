@@ -220,6 +220,58 @@ describe('WhiteboxLogPanel & log-redactor', () => {
     }
   })
 
+  it('fails closed for JSON nested beyond depth 6 in outbound browser payload', async () => {
+    analyzeSpy.mockResolvedValue({
+      scan_id: 'l-deep',
+      status: 'completed',
+      input_type: 'app_log',
+      workspace_purged: true,
+      error_message: null,
+      persisted_count: 0,
+      analysis: {
+        total_lines: 1,
+        unique_ips: 0,
+        status_404_count: 0,
+        status_500_count: 1,
+        suspicious_hits: 0,
+        top_ips: [],
+        top_paths: [],
+        redacted_count: 0,
+        anomalies: [],
+      },
+    })
+
+    let deep: Record<string, unknown> = { secret: 'SYNTH_DEEP_BROWSER_SECRET' }
+    for (let i = 0; i < 8; i++) {
+      deep = { nested: deep }
+    }
+    deep['path'] = '/uploads/deep.php'
+    deep['status'] = 500
+    const raw = JSON.stringify(deep)
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <WhiteboxLogPanel assetId="a1" />
+      </QueryClientProvider>,
+    )
+
+    fireEvent.change(screen.getByLabelText(/Potongan Log/i), { target: { value: raw } })
+    fireEvent.click(screen.getByRole('button', { name: /Analisis Log/i }))
+
+    expect(await screen.findByText(/Analisis selesai/i)).toBeInTheDocument()
+    const payload = analyzeSpy.mock.calls[0]?.[1] as { content: string }
+    expect(payload.content).not.toContain('SYNTH_DEEP_BROWSER_SECRET')
+    const parsed = JSON.parse(payload.content) as { path: string; status: number }
+    expect(parsed.path).toBe('/uploads/deep.php')
+    expect(parsed.status).toBe(500)
+    expect(payload.content).toContain('[REDACTED]')
+
+    const pass2 = redactLogClientSide(payload.content)
+    expect(pass2.redacted).toBe(payload.content)
+    expect(pass2.redactedCount).toBe(0)
+  })
+
   it('renders failed scan result as error and never as a clean scan', async () => {
     analyzeSpy.mockResolvedValue({
       scan_id: 'l-fail',
