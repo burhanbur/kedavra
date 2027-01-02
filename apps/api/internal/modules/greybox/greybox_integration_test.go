@@ -99,11 +99,11 @@ func TestGreyboxProfileEncryptionExpiryAndAuditRedactionIntegration(t *testing.T
 	}
 
 	// Resolve works for matching asset while active & unexpired, rejects cross-asset.
-	hName, hVal, _, err := svc.ResolveAuthHeader(ctx, assetID, created.ID)
-	if err != nil || hName != "Authorization" || hVal != "Bearer "+plaintext {
+	hName, hVal, boundOrigin, _, err := svc.ResolveAuthHeader(ctx, assetID, created.ID)
+	if err != nil || hName != "Authorization" || hVal != "Bearer "+plaintext || boundOrigin != "https://gb.example.test" {
 		t.Fatalf("ResolveAuthHeader failed: %q=%q err=%v", hName, hVal, err)
 	}
-	if _, _, _, err := svc.ResolveAuthHeader(ctx, otherAssetID, created.ID); err == nil {
+	if _, _, _, _, err := svc.ResolveAuthHeader(ctx, otherAssetID, created.ID); err == nil {
 		t.Fatal("cross-asset ResolveAuthHeader must be rejected")
 	}
 
@@ -114,7 +114,7 @@ func TestGreyboxProfileEncryptionExpiryAndAuditRedactionIntegration(t *testing.T
 	if err := svc.ValidateUsable(ctx, assetID, created.ID); err == nil {
 		t.Fatal("expired profile must be rejected by ValidateUsable")
 	}
-	if _, _, _, err := svc.ResolveAuthHeader(ctx, assetID, created.ID); err == nil {
+	if _, _, _, _, err := svc.ResolveAuthHeader(ctx, assetID, created.ID); err == nil {
 		t.Fatal("expired profile must be rejected by ResolveAuthHeader")
 	}
 

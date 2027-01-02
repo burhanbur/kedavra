@@ -329,37 +329,37 @@ func (s *Service) ValidateUsable(ctx context.Context, assetID, profileID uuid.UU
 
 // ResolveAuthHeader decrypts the profile secret in memory only for an active grey-box scan.
 // Callers MUST never log, store, or include the returned value in errors or findings.
-func (s *Service) ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (string, string, time.Time, error) {
+func (s *Service) ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (string, string, string, time.Time, error) {
 	if s.cipher == nil {
-		return "", "", time.Time{}, errors.New("kunci enkripsi server belum dikonfigurasi")
+		return "", "", "", time.Time{}, errors.New("kunci enkripsi server belum dikonfigurasi")
 	}
 	row, err := s.repo.GetByAssetAndID(ctx, assetID, profileID)
 	if err != nil {
-		return "", "", time.Time{}, errors.New("profil auth grey-box tidak ditemukan")
+		return "", "", "", time.Time{}, errors.New("profil auth grey-box tidak ditemukan")
 	}
 	if !row.IsActive {
-		return "", "", time.Time{}, errors.New("profil auth grey-box nonaktif")
+		return "", "", "", time.Time{}, errors.New("profil auth grey-box nonaktif")
 	}
 	baseURL, berr := s.repo.GetAssetBaseURL(ctx, assetID)
 	if berr != nil {
-		return "", "", time.Time{}, errors.New("gagal memeriksa origin aset")
+		return "", "", "", time.Time{}, errors.New("gagal memeriksa origin aset")
 	}
 	curOrigin, oerr := CanonicalOrigin(baseURL)
 	if oerr != nil || row.BoundOrigin == "" || row.BoundOrigin != curOrigin {
-		return "", "", time.Time{}, errors.New("profil auth grey-box tidak terikat ke origin aset saat ini")
+		return "", "", "", time.Time{}, errors.New("profil auth grey-box tidak terikat ke origin aset saat ini")
 	}
 	if !row.ExpiresAt.After(s.now()) {
-		return "", "", time.Time{}, errors.New("profil auth grey-box sudah kedaluwarsa")
+		return "", "", "", time.Time{}, errors.New("profil auth grey-box sudah kedaluwarsa")
 	}
 	plain, err := s.cipher.Decrypt(row.SecretEncrypted)
 	if err != nil {
-		return "", "", time.Time{}, errors.New("gagal mendekripsi profil auth grey-box")
+		return "", "", "", time.Time{}, errors.New("gagal mendekripsi profil auth grey-box")
 	}
 	name, val, err := BuildAuthHeader(row.AuthType, plain)
 	if err != nil {
-		return "", "", time.Time{}, err
+		return "", "", "", time.Time{}, err
 	}
-	return name, val, row.ExpiresAt.UTC(), nil
+	return name, val, row.BoundOrigin, row.ExpiresAt.UTC(), nil
 }
 
 func BuildAuthHeader(authType, rawSecret string) (string, string, error) {

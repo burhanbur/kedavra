@@ -39,7 +39,7 @@ type auditRecorder interface {
 // GreyBoxResolver validates and resolves a temporary encrypted auth profile in memory only.
 type GreyBoxResolver interface {
 	ValidateUsable(ctx context.Context, assetID, profileID uuid.UUID) error
-	ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (headerName string, headerValue string, expiresAt time.Time, err error)
+	ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (headerName string, headerValue string, boundOrigin string, expiresAt time.Time, err error)
 }
 
 // Service manages HTTP scan triggers, listing, cancellation, and worker execution.
@@ -358,15 +358,12 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 			s.markFailedDetached(ctx, run.ID, "Profil auth grey-box tidak tersedia atau tidak valid.")
 			return fmt.Errorf("greybox profile unavailable: %w", asynq.SkipRetry)
 		}
-		gbHeaderName, gbHeaderValue, gbExpiresAt, perr = s.greybox.ResolveAuthHeader(ctx, asset.ID, gbAuthID)
+		gbHeaderName, gbHeaderValue, gbBoundOrigin, gbExpiresAt, perr = s.greybox.ResolveAuthHeader(ctx, asset.ID, gbAuthID)
 		if perr != nil {
 			s.markFailedDetached(ctx, run.ID, "Profil auth grey-box tidak aktif, kedaluwarsa, atau gagal didekripsi.")
 			return fmt.Errorf("greybox auth resolution failed: %w", asynq.SkipRetry)
 		}
 		gbSecrets = extractSecretCandidates(gbHeaderValue)
-		if parsedTarget, uerr := url.Parse(strings.TrimSpace(asset.BaseURL)); uerr == nil {
-			gbBoundOrigin = canonicalScanOrigin(parsedTarget)
-		}
 	}
 
 	keywordRules, kwErr := s.repo.ListActiveKeywordRules(ctx)
@@ -409,7 +406,7 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		if run.Mode == "grey_box" {
 			// Re-verify profile is still active and unexpired before every check.
 			var rerr error
-			gbHeaderName, gbHeaderValue, gbExpiresAt, rerr = s.greybox.ResolveAuthHeader(ctx, asset.ID, gbAuthID)
+			gbHeaderName, gbHeaderValue, gbBoundOrigin, gbExpiresAt, rerr = s.greybox.ResolveAuthHeader(ctx, asset.ID, gbAuthID)
 			if rerr != nil {
 				s.markFailedDetached(ctx, run.ID, "Profil auth grey-box menjadi nonaktif atau kedaluwarsa saat scan berjalan.")
 				return fmt.Errorf("greybox auth expired or deactivated mid-scan: %w", asynq.SkipRetry)
@@ -802,23 +799,4 @@ func redactCheckResultSecrets(res CheckResult, secrets []string) CheckResult {
 		f.EvidenceRedacted = redactSecretBytes(f.EvidenceRedacted, secrets)
 	}
 	return res
-}
-
-func canonicalScanOrigin(u *url.URL) string {
-	if u == nil || u.Host == "" {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
-		port = ""
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != "" {
-		return scheme + "://" + host + ":" + port
-	}
-	return scheme + "://" + host
 }

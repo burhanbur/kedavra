@@ -146,7 +146,7 @@ func TestGreyBoxSecurityBlockersIntegration(t *testing.T) {
 	if err := gbSvc.ValidateUsable(ctx, httpLabAssetID, httpProfile.ID); err == nil {
 		t.Fatal("origin-mismatched profile must be rejected by ValidateUsable even if is_active=true")
 	}
-	if _, _, _, err := gbSvc.ResolveAuthHeader(ctx, httpLabAssetID, httpProfile.ID); err == nil {
+	if _, _, _, _, err := gbSvc.ResolveAuthHeader(ctx, httpLabAssetID, httpProfile.ID); err == nil {
 		t.Fatal("origin-mismatched profile must be rejected by ResolveAuthHeader even if is_active=true")
 	}
 
@@ -360,6 +360,7 @@ func TestGreyBoxOriginMismatchAndCookieNameRedactionIntegration(t *testing.T) {
 		cookieAssetID, cookieTLS.URL, parsedCookie.Hostname(), userID).Error; err != nil {
 		t.Fatalf("seed cookie asset: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Exec("UPDATE assets SET deleted_at = NOW() WHERE id = ?", cookieAssetID) })
 	cookieProf, err := gbSvc.Create(ctx, cookieAssetID.String(), greybox.CreateProfileInput{
 		Name: "Cookie Prof", AuthType: greybox.AuthTypeBearerToken, Secret: "SYNTH_BEARER_FOR_COOKIE_TEST", ExpiresAt: future,
 	}, userID, "127.0.0.1")
@@ -407,5 +408,87 @@ func TestGreyBoxOriginMismatchAndCookieNameRedactionIntegration(t *testing.T) {
 	}
 	if !strings.Contains(allOccText, "cookie_ref") || !strings.Contains(allOccText, "sha256:") || !strings.Contains(allOccText, "missing_flag") {
 		t.Fatalf("expected non-identifying cookie_ref and missing_flag in occurrence evidence, got %s", allOccText)
+	}
+}
+
+type mismatchedOriginResolver struct {
+	boundOrigin string
+	expiresAt   time.Time
+}
+
+func (r mismatchedOriginResolver) ValidateUsable(context.Context, uuid.UUID, uuid.UUID) error {
+	return nil
+}
+
+func (r mismatchedOriginResolver) ResolveAuthHeader(context.Context, uuid.UUID, uuid.UUID) (string, string, string, time.Time, error) {
+	return "Authorization", "Bearer SYNTH_PROFILE_ORIGIN_MISMATCH", r.boundOrigin, r.expiresAt, nil
+}
+
+func TestGreyBoxWorkerUsesProfileBoundOriginBypassingInitialGuardIntegration(t *testing.T) {
+	db := openIntegrationPostgres(t)
+	ctx := context.Background()
+
+	hits := 0
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+	parsedTLS, _ := url.Parse(tlsSrv.URL)
+	certPool := x509.NewCertPool()
+	certPool.AddCert(tlsSrv.Certificate())
+
+	userID := uuid.New()
+	assetID := uuid.New()
+	if err := db.Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'GBFinal', ?, ?, 'hash', true)`,
+		userID, "gbf_"+userID.String()[:8], "gbf_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'TLS Origin Check', ?, ?, 'lab', 'laravel', 'nginx', 'low', 'verified', ?)`,
+		assetID, tlsSrv.URL, parsedTLS.Hostname(), userID).Error; err != nil {
+		t.Fatalf("seed asset: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Exec("UPDATE assets SET deleted_at = NOW() WHERE id = ?", assetID) })
+
+	safeClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout: 5 * time.Second, MaxBodyBytes: 64 * 1024, MaxRedirects: 2,
+		AllowLabTargets: true, LabAllowedHosts: []string{parsedTLS.Host}, Environment: "test",
+		TLSRootCAs: certPool,
+	})
+	if err != nil {
+		t.Fatalf("safefetch.NewClient failed: %v", err)
+	}
+
+	// Resolver bypasses initial asset check and returns a DIFFERENT bound_origin than asset.BaseURL / run.TargetURL.
+	resolver := mismatchedOriginResolver{
+		boundOrigin: "https://different-profile-origin.example.test",
+		expiresAt:   time.Now().UTC().Add(time.Hour),
+	}
+	disp := &fakeDispatcher{}
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
+	chk := &countingGreyboxCheck{key: "origin_mismatch_check"}
+	svc := NewService(NewRepository(db), auditSvc, disp, safeClient, []ScannerCheck{chk}, ScanPolicy{
+		Environment: "test", AllowLabTargets: true, LabAllowedHosts: []string{parsedTLS.Host},
+	}, nil).WithGreyBoxResolver(resolver)
+
+	fakeProfID := uuid.New().String()
+	runResp, err := svc.Trigger(ctx, assetID.String(), TriggerScanRequest{Profile: ProfileSafe, Mode: "grey_box", AuthProfileID: &fakeProfID}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger failed: %v", err)
+	}
+	jobBytes, _ := json.Marshal(JobPayload{ScanRunID: runResp.ID.String(), AuthProfileID: fakeProfID})
+	if err := svc.WorkerHandler()(ctx, asynq.NewTask(TaskScanRun, jobBytes)); err != nil {
+		t.Fatalf("WorkerHandler unexpected error: %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("TLS fixture MUST receive 0 requests when profile bound_origin != request URL, got %d", hits)
+	}
+	var chkStatus string
+	if err := db.Raw(`SELECT status::text FROM scan_checks WHERE scan_run_id = ? AND check_key = 'origin_mismatch_check'`, runResp.ID).Scan(&chkStatus).Error; err != nil {
+		t.Fatalf("query scan_check: %v", err)
+	}
+	if chkStatus != CheckStatusError {
+		t.Fatalf("expected check status error on profile bound_origin mismatch, got %q", chkStatus)
 	}
 }
