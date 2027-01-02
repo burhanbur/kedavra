@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -682,12 +683,12 @@ func mapError(err error) error {
 
 func extractSecretCandidates(headerValue string) []string {
 	trimmed := strings.TrimSpace(headerValue)
-	if len(trimmed) < 4 {
+	if trimmed == "" {
 		return nil
 	}
 	seen := map[string]struct{}{}
 	add := func(s string) {
-		if len(s) < 4 {
+		if s == "" {
 			return
 		}
 		if _, ok := seen[s]; !ok {
@@ -696,21 +697,40 @@ func extractSecretCandidates(headerValue string) []string {
 	}
 	add(trimmed)
 	if strings.HasPrefix(strings.ToLower(trimmed), "bearer ") {
-		add(strings.TrimSpace(trimmed[7:]))
-	}
-	// Also cover cookie values (name=val) separated by semicolons.
-	for _, part := range strings.Split(trimmed, ";") {
-		if _, val, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
-			add(strings.TrimSpace(val))
+		token := strings.TrimSpace(trimmed[7:])
+		add(token)
+		if esc := url.QueryEscape(token); esc != token {
+			add(esc)
 		}
 	}
-	out := make([]string, 0, len(seen)*2)
+	// Include cookie pairs and individual values (including short components >= 2 chars).
+	for _, part := range strings.Split(trimmed, ";") {
+		kv := strings.TrimSpace(part)
+		add(kv)
+		if _, val, ok := strings.Cut(kv, "="); ok {
+			v := strings.TrimSpace(val)
+			if len(v) >= 2 {
+				add(v)
+				if esc := url.QueryEscape(v); esc != v {
+					add(esc)
+				}
+			}
+		}
+	}
+	if esc := url.QueryEscape(trimmed); esc != trimmed {
+		add(esc)
+	}
+	out := make([]string, 0, len(seen))
 	for s := range seen {
 		out = append(out, s)
-		if esc := url.QueryEscape(s); esc != s {
-			out = append(out, esc)
-		}
 	}
+	// Replace longest candidates first so composite headers collapse cleanly to [REDACTED].
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) > len(out[j])
+		}
+		return out[i] < out[j]
+	})
 	return out
 }
 
@@ -724,9 +744,37 @@ func redactSecretString(input string, secrets []string) string {
 	return out
 }
 
+func redactJSONValue(v any, secrets []string) any {
+	switch val := v.(type) {
+	case string:
+		return redactSecretString(val, secrets)
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = redactJSONValue(item, secrets)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[redactSecretString(k, secrets)] = redactJSONValue(item, secrets)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
 func redactSecretBytes(raw json.RawMessage, secrets []string) json.RawMessage {
 	if len(raw) == 0 {
 		return raw
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err == nil {
+		cleaned := redactJSONValue(decoded, secrets)
+		if encoded, merr := json.Marshal(cleaned); merr == nil {
+			return json.RawMessage(encoded)
+		}
 	}
 	return json.RawMessage(redactSecretString(string(raw), secrets))
 }

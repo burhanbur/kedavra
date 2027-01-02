@@ -3,6 +3,7 @@ package safefetch
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -48,7 +49,8 @@ type Config struct {
 	LabAllowedHosts []string
 	Environment     string
 	UserAgent       string
-	Resolver        Resolver // Optional override for deterministic unit tests.
+	Resolver        Resolver       // Optional override for deterministic unit tests.
+	TLSRootCAs      *x509.CertPool // Optional test/lab CA pool; honored ONLY when AllowLabTargets && IsLabEnvironment.
 }
 
 // Response is the bounded result returned by Client.Do / Client.Get.
@@ -223,9 +225,13 @@ func NewClient(cfg Config) (*Client, error) {
 		ResponseHeaderTimeout: cfg.Timeout,
 		ExpectContinueTimeout: time.Second,
 		DialContext:           c.dialContext(dialTimeout),
-		TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-		},
+		TLSClientConfig: func() *tls.Config {
+			tc := &tls.Config{MinVersion: tls.VersionTLS12}
+			if cfg.TLSRootCAs != nil && cfg.AllowLabTargets && IsLabEnvironment(cfg.Environment) {
+				tc.RootCAs = cfg.TLSRootCAs
+			}
+			return tc
+		}(),
 	}
 
 	c.httpClient = &http.Client{

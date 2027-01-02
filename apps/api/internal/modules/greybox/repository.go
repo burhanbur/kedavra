@@ -27,14 +27,22 @@ func (r *Repository) WithinTxWithDB(ctx context.Context, fn func(txRepo *Reposit
 }
 
 func (r *Repository) EnsureAssetExists(ctx context.Context, assetID uuid.UUID) error {
-	var count int64
-	if err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM assets WHERE id = ? AND deleted_at IS NULL`, assetID).Scan(&count).Error; err != nil {
-		return fmt.Errorf("check asset: %w", err)
+	_, err := r.GetAssetBaseURL(ctx, assetID)
+	return err
+}
+
+func (r *Repository) GetAssetBaseURL(ctx context.Context, assetID uuid.UUID) (string, error) {
+	var row struct {
+		ID      uuid.UUID
+		BaseURL string
 	}
-	if count == 0 {
-		return ErrAssetMissing
+	if err := r.db.WithContext(ctx).Raw(`SELECT id, base_url FROM assets WHERE id = ? AND deleted_at IS NULL`, assetID).Scan(&row).Error; err != nil {
+		return "", fmt.Errorf("check asset: %w", err)
 	}
-	return nil
+	if row.ID == uuid.Nil {
+		return "", ErrAssetMissing
+	}
+	return row.BaseURL, nil
 }
 
 func (r *Repository) ListByAsset(ctx context.Context, assetID uuid.UUID) ([]AuthProfile, error) {

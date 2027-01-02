@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -92,11 +93,16 @@ func (s *Service) Create(ctx context.Context, assetIDStr string, req CreateProfi
 	if err != nil {
 		return AuthProfileResponse{}, apperror.BadRequest("ID aset tidak valid.")
 	}
-	if err := s.repo.EnsureAssetExists(ctx, assetID); err != nil {
+	baseURL, err := s.repo.GetAssetBaseURL(ctx, assetID)
+	if err != nil {
 		if errors.Is(err, ErrAssetMissing) {
 			return AuthProfileResponse{}, apperror.NotFound("Aset tidak ditemukan.")
 		}
 		return AuthProfileResponse{}, apperror.Internal(err)
+	}
+	origin, err := CanonicalOrigin(baseURL)
+	if err != nil {
+		return AuthProfileResponse{}, apperror.BadRequest("Origin aset tidak valid.")
 	}
 	now := s.now()
 	expiresAt, err := parseFutureExpiry(req.ExpiresAt, now)
@@ -121,6 +127,7 @@ func (s *Service) Create(ctx context.Context, assetIDStr string, req CreateProfi
 	row := AuthProfile{
 		ID:              id,
 		AssetID:         assetID,
+		BoundOrigin:     origin,
 		Name:            strings.TrimSpace(req.Name),
 		AuthType:        req.AuthType,
 		SecretEncrypted: encrypted,
@@ -187,6 +194,16 @@ func (s *Service) Update(ctx context.Context, assetIDStr, profileIDStr string, r
 		updates["role_label"] = strings.TrimSpace(*req.RoleLabel)
 	}
 	if req.IsActive != nil {
+		if *req.IsActive {
+			baseURL, berr := s.repo.GetAssetBaseURL(ctx, assetID)
+			if berr != nil {
+				return AuthProfileResponse{}, apperror.Internal(berr)
+			}
+			curOrigin, oerr := CanonicalOrigin(baseURL)
+			if oerr != nil || existing.BoundOrigin == "" || existing.BoundOrigin != curOrigin {
+				return AuthProfileResponse{}, apperror.BadRequest("Profil auth lama tidak dapat diaktifkan kembali karena origin aset sudah berubah.")
+			}
+		}
 		updates["is_active"] = *req.IsActive
 	}
 	if req.ExpiresAt != nil {
@@ -296,6 +313,14 @@ func (s *Service) ValidateUsable(ctx context.Context, assetID, profileID uuid.UU
 	if !row.IsActive {
 		return apperror.BadRequest("Profil auth grey-box sedang nonaktif.")
 	}
+	baseURL, berr := s.repo.GetAssetBaseURL(ctx, assetID)
+	if berr != nil {
+		return apperror.Internal(berr)
+	}
+	curOrigin, oerr := CanonicalOrigin(baseURL)
+	if oerr != nil || row.BoundOrigin == "" || row.BoundOrigin != curOrigin {
+		return apperror.BadRequest("Profil auth grey-box tidak cocok dengan origin aset saat ini. Buat profil baru untuk origin baru.")
+	}
 	if !row.ExpiresAt.After(s.now()) {
 		return apperror.BadRequest("Profil auth grey-box sudah kedaluwarsa. Perbarui masa berlaku atau buat profil baru.")
 	}
@@ -314,6 +339,14 @@ func (s *Service) ResolveAuthHeader(ctx context.Context, assetID, profileID uuid
 	}
 	if !row.IsActive {
 		return "", "", time.Time{}, errors.New("profil auth grey-box nonaktif")
+	}
+	baseURL, berr := s.repo.GetAssetBaseURL(ctx, assetID)
+	if berr != nil {
+		return "", "", time.Time{}, errors.New("gagal memeriksa origin aset")
+	}
+	curOrigin, oerr := CanonicalOrigin(baseURL)
+	if oerr != nil || row.BoundOrigin == "" || row.BoundOrigin != curOrigin {
+		return "", "", time.Time{}, errors.New("profil auth grey-box tidak terikat ke origin aset saat ini")
 	}
 	if !row.ExpiresAt.After(s.now()) {
 		return "", "", time.Time{}, errors.New("profil auth grey-box sudah kedaluwarsa")
@@ -375,6 +408,7 @@ func toResponse(r AuthProfile, now time.Time) AuthProfileResponse {
 	return AuthProfileResponse{
 		ID:               r.ID,
 		AssetID:          r.AssetID,
+		BoundOrigin:      r.BoundOrigin,
 		Name:             r.Name,
 		AuthType:         r.AuthType,
 		RoleLabel:        r.RoleLabel,
@@ -387,4 +421,28 @@ func toResponse(r AuthProfile, now time.Time) AuthProfileResponse {
 		CreatedAt:        r.CreatedAt,
 		UpdatedAt:        r.UpdatedAt,
 	}
+}
+
+// CanonicalOrigin normalizes a URL to scheme://lowercase-host[:non-default-port].
+func CanonicalOrigin(rawURL string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" {
+		return "", errors.New("invalid origin URL")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("unsupported origin scheme")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, nil
+	}
+	return scheme + "://" + host, nil
 }

@@ -15,6 +15,7 @@ const (
 type AuthProfile struct {
 	ID              uuid.UUID  `gorm:"type:uuid;primaryKey"`
 	AssetID         uuid.UUID  `gorm:"type:uuid;not null"`
+	BoundOrigin     string     `gorm:"type:varchar(512);not null;default:''"`
 	Name            string     `gorm:"type:varchar(120);not null"`
 	AuthType        string     `gorm:"type:greybox_auth_type;not null"`
 	SecretEncrypted string     `gorm:"type:text;not null"`
@@ -32,6 +33,7 @@ func (AuthProfile) TableName() string { return "greybox_auth_profiles" }
 type AuthProfileResponse struct {
 	ID               uuid.UUID  `json:"id"`
 	AssetID          uuid.UUID  `json:"asset_id"`
+	BoundOrigin      string     `json:"bound_origin"`
 	Name             string     `json:"name"`
 	AuthType         string     `json:"auth_type"`
 	RoleLabel        string     `json:"role_label"`

@@ -11,6 +11,7 @@ export type GreyboxAuthType = (typeof GREYBOX_AUTH_TYPES)[number]
 export const greyboxProfileSchema = z.object({
   id: z.string(),
   asset_id: z.string(),
+  bound_origin: z.string().optional(),
   name: z.string(),
   auth_type: z.enum(GREYBOX_AUTH_TYPES),
   role_label: z.string(),
