@@ -9,6 +9,7 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -212,11 +213,22 @@ func TestScheduleIntegration(t *testing.T) {
 	if err != nil || sInspErr.Dispatched != 0 || sInspErr.Skipped != 1 {
 		t.Fatalf("expected inspector error to leave run untouched, got %+v err=%v", sInspErr, err)
 	}
+
+	// Condition D2: Inconclusive legacy non-atomic scan (e.g., retry -> pending transition) -> MUST leave run untouched.
+	insp.err = queue.ErrTaskInspectionInconclusive
+	sInconclusive, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 12, 0, 5, 0, time.UTC))
+	if err != nil || sInconclusive.Dispatched != 0 || sInconclusive.Skipped != 1 {
+		t.Fatalf("expected inconclusive inspection to leave run untouched, got %+v err=%v", sInconclusive, err)
+	}
+	_ = db.Raw(`SELECT status::text FROM scan_runs WHERE id = ?`, firstRunID).Scan(&firstStatus)
+	if firstStatus != "queued" {
+		t.Fatalf("inconclusive inspection must keep run queued, got %s", firstStatus)
+	}
 	insp.err = nil
 
 	// Condition C: Aged scheduler-owned queued run whose job is DEFINITIVELY ABSENT from queue -> recover to failed & dispatch next run once.
 	delete(insp.present, ScheduledTaskID(firstRunID))
-	recoveryTime := time.Date(2027, 1, 2, 12, 0, 5, 0, time.UTC)
+	recoveryTime := time.Date(2027, 1, 2, 12, 30, 5, 0, time.UTC)
 	sRecovered, err := svc.DispatchDue(context.Background(), recoveryTime)
 	if err != nil || sRecovered.Dispatched != 1 || len(disp.tasks) != 2 {
 		t.Fatalf("expected orphaned scheduled run recovery + 1 dispatch, got %+v err=%v tasks=%d", sRecovered, err, len(disp.tasks))
@@ -234,7 +246,7 @@ func TestScheduleIntegration(t *testing.T) {
 	// Enqueue failure marks the newly created run failed immediately.
 	disp.err = errors.New("redis unavailable")
 	_ = db.Exec(`UPDATE scan_runs SET status = 'completed' WHERE asset_id = ? AND status = 'queued'`, verifiedAssetID)
-	sFail, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 12, 30, 5, 0, time.UTC))
+	sFail, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 13, 0, 5, 0, time.UTC))
 	if err != nil || sFail.Failed != 1 || sFail.Dispatched != 0 {
 		t.Fatalf("expected enqueue failure count=1, got %+v err=%v", sFail, err)
 	}
@@ -252,7 +264,7 @@ func TestScheduleIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	preDelDisp, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 13, 0, 5, 0, time.UTC))
+	preDelDisp, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 13, 30, 5, 0, time.UTC))
 	if err != nil || preDelDisp.Dispatched != 1 {
 		t.Fatalf("expected pre-delete dispatch, got %+v err=%v", preDelDisp, err)
 	}
@@ -276,7 +288,7 @@ func TestScheduleIntegration(t *testing.T) {
 	}
 	// First test Condition F: legacy job found by HasTask -> run MUST stay queued and NOT be cancelled.
 	insp.present[ScheduledTaskID(orphanedAfterDeleteRunID)] = true
-	sLegacy, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 13, 30, 5, 0, time.UTC))
+	sLegacy, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 14, 0, 5, 0, time.UTC))
 	if err != nil || sLegacy.Dispatched != 0 || sLegacy.Skipped != 1 {
 		t.Fatalf("expected legacy live job to block recovery, got %+v err=%v", sLegacy, err)
 	}
@@ -288,7 +300,7 @@ func TestScheduleIntegration(t *testing.T) {
 	// Now legacy job is definitively absent -> recovered to failed even with schedule_id IS NULL!
 	delete(insp.present, ScheduledTaskID(orphanedAfterDeleteRunID))
 	tasksBefore := len(disp.tasks)
-	sPostDel, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 14, 0, 5, 0, time.UTC))
+	sPostDel, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 14, 30, 5, 0, time.UTC))
 	if err != nil || sPostDel.Dispatched != 1 || len(disp.tasks) != tasksBefore+1 {
 		t.Fatalf("expected post-delete orphaned run recovery + 1 dispatch, got %+v err=%v", sPostDel, err)
 	}

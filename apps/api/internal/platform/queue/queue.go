@@ -24,6 +24,11 @@ const (
 	legacyScanMaxPages = 10
 )
 
+// ErrTaskInspectionInconclusive indicates that a negative result from non-atomic
+// per-state queue listings cannot definitively prove a legacy job is absent
+// (for example, when a task transitions between retry and pending during inspection).
+var ErrTaskInspectionInconclusive = errors.New("queue task inspection inconclusive")
+
 type enqueuer interface {
 	EnqueueContext(context.Context, *asynq.Task, ...asynq.Option) (*asynq.TaskInfo, error)
 	Close() error
@@ -89,7 +94,16 @@ func taskPayloadMatchesScanRunID(taskType string, payload []byte, runID string) 
 	return strings.TrimSpace(body.ScanRunID) == runID
 }
 
-func findLegacyScanRunTask(inspector *asynq.Inspector, queueName, runID string) (bool, error) {
+type legacyTaskLister interface {
+	ListPendingTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+	ListActiveTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+	ListScheduledTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+	ListRetryTasks(queue string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+	Groups(queue string) ([]*asynq.GroupInfo, error)
+	ListAggregatingTasks(queue string, group string, opts ...asynq.ListOption) ([]*asynq.TaskInfo, error)
+}
+
+func findLegacyScanRunTask(inspector legacyTaskLister, queueName, runID string) (bool, error) {
 	listFns := []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){
 		inspector.ListPendingTasks,
 		inspector.ListActiveTasks,
@@ -115,7 +129,7 @@ func findLegacyScanRunTask(inspector *asynq.Inspector, queueName, runID string) 
 			}
 			if page == legacyScanMaxPages {
 				// Fail-safe: queue exceeds bounded legacy scan cap; do not claim task is absent.
-				return false, fmt.Errorf("legacy task scan cap reached for queue %s", queueName)
+				return false, fmt.Errorf("%w: legacy task scan cap reached for queue %s", ErrTaskInspectionInconclusive, queueName)
 			}
 		}
 	}
@@ -141,11 +155,13 @@ func findLegacyScanRunTask(inspector *asynq.Inspector, queueName, runID string) 
 				break
 			}
 			if page == legacyScanMaxPages {
-				return false, fmt.Errorf("legacy aggregating task scan cap reached for queue %s group %s", queueName, g.Group)
+				return false, fmt.Errorf("%w: legacy aggregating task scan cap reached for queue %s group %s", ErrTaskInspectionInconclusive, queueName, g.Group)
 			}
 		}
 	}
-	return false, nil
+	// Non-atomic per-state list reads cannot prove absence because a live task may transition
+	// across states (e.g., retry -> pending) mid-inspection. Treat negative scans as inconclusive.
+	return false, ErrTaskInspectionInconclusive
 }
 
 // HasTask checks whether a task with taskID is still pending, active, scheduled, retrying,

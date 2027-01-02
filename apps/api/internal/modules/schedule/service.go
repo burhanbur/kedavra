@@ -421,7 +421,11 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 				for _, agedID := range agedRunIDs {
 					exists, inspErr := s.inspector.HasTask(ctx, queue.Name, ScheduledTaskID(agedID))
 					if inspErr != nil {
-						s.logger.Warn("unable to verify queued scan task; leaving run untouched", "scan_run_id", agedID, "error", inspErr)
+						if errors.Is(inspErr, queue.ErrTaskInspectionInconclusive) {
+							s.logger.Warn("queued scan task inspection inconclusive; leaving run untouched", "scan_run_id", agedID)
+						} else {
+							s.logger.Warn("unable to verify queued scan task; leaving run untouched", "scan_run_id", agedID, "error", inspErr)
+						}
 						continue
 					}
 					if exists {
