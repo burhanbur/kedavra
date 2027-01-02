@@ -4,6 +4,7 @@ import {
   getScanRun,
   listAssetScans,
   triggerAssetScan,
+  type TriggerScanPayload,
 } from '@/features/scans/api/scans-api'
 import type { ScanProfile } from '@/features/scans/schemas/scan.schema'
 
@@ -43,7 +44,7 @@ export function useScanRun(scanId: string) {
 export function useTriggerScan(assetId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (profile: ScanProfile) => triggerAssetScan(assetId, profile),
+    mutationFn: (payload: ScanProfile | TriggerScanPayload) => triggerAssetScan(assetId, payload),
     onSuccess: async (run) => {
       qc.setQueryData(scanKeys.detail(run.id), run)
       await qc.invalidateQueries({ queryKey: scanKeys.byAsset(assetId) })

@@ -97,6 +97,9 @@ func TestConfigValidate(t *testing.T) {
 		{name: "ai concurrency 3 rejected", mutate: func(c *Config) { c.AI.Concurrency = 3 }, wantErr: true},
 		{name: "ai enabled requires valid url", mutate: func(c *Config) { c.AI.Enabled = true; c.AI.BaseURL = "http://user:pw@127.0.0.1:11434" }, wantErr: true},
 		{name: "ai enabled valid local url", mutate: func(c *Config) { c.AI.Enabled = true; c.AI.BaseURL = "http://127.0.0.1:11434"; c.AI.Model = "qwen4:35b" }, wantErr: false},
+		{name: "invalid master key rejected", mutate: func(c *Config) { c.Crypto.MasterKey = "too-short" }, wantErr: true},
+		{name: "valid 32-byte master key accepted", mutate: func(c *Config) { c.Crypto.MasterKey = strings.Repeat("m", 32) }, wantErr: false},
+		{name: "production requires master key", mutate: func(c *Config) { c.App.Environment = "production"; c.Crypto.MasterKey = "" }, wantErr: true},
 	}
 
 	for _, test := range tests {

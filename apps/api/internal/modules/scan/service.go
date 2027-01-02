@@ -28,8 +28,16 @@ type Dispatcher interface {
 	Dispatch(ctx context.Context, taskType string, payload any) (string, error)
 }
 
+type authProfileIDContextKey struct{}
+
 type auditRecorder interface {
 	RecordInTx(ctx context.Context, tx *gorm.DB, entry auditlog.Entry) error
+}
+
+// GreyBoxResolver validates and resolves a temporary encrypted auth profile in memory only.
+type GreyBoxResolver interface {
+	ValidateUsable(ctx context.Context, assetID, profileID uuid.UUID) error
+	ResolveAuthHeader(ctx context.Context, assetID, profileID uuid.UUID) (headerName string, headerValue string, err error)
 }
 
 // Service manages HTTP scan triggers, listing, cancellation, and worker execution.
@@ -40,9 +48,15 @@ type Service struct {
 	client         HTTPFetcher
 	checks         []ScannerCheck
 	policy         ScanPolicy
+	greybox        GreyBoxResolver
 	logger         *slog.Logger
 	now            func() time.Time
 	isFinalAttempt func(ctx context.Context, err error) bool
+}
+
+func (s *Service) WithGreyBoxResolver(resolver GreyBoxResolver) *Service {
+	s.greybox = resolver
+	return s
 }
 
 func NewService(
@@ -79,8 +93,28 @@ func (s *Service) Trigger(ctx context.Context, rawAssetID string, req TriggerSca
 	if mode == "" {
 		mode = ModeBlackBox
 	}
-	if mode != ModeBlackBox {
+	if mode != ModeBlackBox && mode != "grey_box" {
 		return RunResponse{}, apperror.BadRequest("Mode pengujian ini belum tersedia pada tahap saat ini.")
+	}
+	var authProfileID uuid.UUID
+	if mode == "grey_box" {
+		if req.Profile != ProfilePassive && req.Profile != ProfileSafe {
+			return RunResponse{}, apperror.BadRequest("Mode grey_box hanya diizinkan pada profil scan passive atau safe.")
+		}
+		if req.AuthProfileID == nil || strings.TrimSpace(*req.AuthProfileID) == "" {
+			return RunResponse{}, apperror.BadRequest("Profil auth grey-box wajib dipilih untuk mode grey_box.")
+		}
+		var perr error
+		authProfileID, perr = parseUUID(*req.AuthProfileID, "ID profil auth grey-box harus berupa UUID valid.")
+		if perr != nil {
+			return RunResponse{}, perr
+		}
+		if s.greybox == nil {
+			return RunResponse{}, apperror.New(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Layanan profil auth grey-box belum tersedia.", nil)
+		}
+		if err := s.greybox.ValidateUsable(ctx, assetID, authProfileID); err != nil {
+			return RunResponse{}, err
+		}
 	}
 	if s.dispatcher == nil {
 		return RunResponse{}, apperror.New(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Antrean scan belum tersedia.", nil)
@@ -138,7 +172,11 @@ func (s *Service) Trigger(ctx context.Context, rawAssetID string, req TriggerSca
 		return RunResponse{}, mapError(err)
 	}
 
-	if _, dispErr := s.dispatcher.Dispatch(ctx, TaskScanRun, JobPayload{ScanRunID: created.ID.String()}); dispErr != nil {
+	payload := JobPayload{ScanRunID: created.ID.String()}
+	if authProfileID != uuid.Nil {
+		payload.AuthProfileID = authProfileID.String()
+	}
+	if _, dispErr := s.dispatcher.Dispatch(ctx, TaskScanRun, payload); dispErr != nil {
 		msg := "Gagal memasukkan job scan ke antrean worker."
 		s.markFailedDetached(ctx, created.ID, msg)
 		return RunResponse{}, apperror.New(http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", msg, nil)
@@ -230,6 +268,9 @@ func (s *Service) WorkerHandler() asynq.HandlerFunc {
 		if err != nil {
 			return fmt.Errorf("invalid scan_run_id: %w", asynq.SkipRetry)
 		}
+		if strings.TrimSpace(payload.AuthProfileID) != "" {
+			ctx = context.WithValue(ctx, authProfileIDContextKey{}, strings.TrimSpace(payload.AuthProfileID))
+		}
 		err = s.Execute(ctx, runID)
 		if err != nil && s.isFinalAttempt(ctx, err) {
 			s.markFailedDetached(ctx, runID, "Scan gagal setelah batas percobaan ulang habis.")
@@ -293,6 +334,21 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		return fmt.Errorf("scan authorization failed: %s: %w", permanentFailMsg, asynq.SkipRetry)
 	}
 
+	var gbHeaderName, gbHeaderValue string
+	if run.Mode == "grey_box" {
+		rawAuthID, _ := ctx.Value(authProfileIDContextKey{}).(string)
+		authID, perr := uuid.Parse(strings.TrimSpace(rawAuthID))
+		if perr != nil || s.greybox == nil {
+			s.markFailedDetached(ctx, run.ID, "Profil auth grey-box tidak tersedia atau tidak valid.")
+			return fmt.Errorf("greybox profile unavailable: %w", asynq.SkipRetry)
+		}
+		gbHeaderName, gbHeaderValue, perr = s.greybox.ResolveAuthHeader(ctx, asset.ID, authID)
+		if perr != nil {
+			s.markFailedDetached(ctx, run.ID, "Profil auth grey-box tidak aktif, kedaluwarsa, atau gagal didekripsi.")
+			return fmt.Errorf("greybox auth resolution failed: %w", asynq.SkipRetry)
+		}
+	}
+
 	keywordRules, kwErr := s.repo.ListActiveKeywordRules(ctx)
 	keywordRulesErr := false
 	if kwErr != nil {
@@ -332,6 +388,9 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		start := time.Now()
 		checkCtx, cancel := context.WithTimeout(ctx, perCheckTimeout)
 		checkCtx = safefetch.WithRedirectPolicy(checkCtx, safefetch.RedirectPolicy{SameOriginOnly: true})
+		if gbHeaderName != "" && gbHeaderValue != "" {
+			checkCtx = safefetch.WithSameOriginAuthHeader(checkCtx, gbHeaderName, gbHeaderValue)
+		}
 		res := chk.Run(checkCtx, CheckInput{
 			Asset:             asset,
 			ScanRun:           run,

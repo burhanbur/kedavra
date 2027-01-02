@@ -11,8 +11,10 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/jobs"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/ai"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
+	platformcrypto "github.com/bmafazi/kedavra/apps/api/internal/platform/crypto"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	platformlogger "github.com/bmafazi/kedavra/apps/api/internal/platform/logger"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
@@ -55,15 +57,24 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
+	var masterCipher *platformcrypto.Cipher
+	if cfg.Crypto.MasterKey != "" {
+		masterCipher, err = platformcrypto.NewCipher(cfg.Crypto.MasterKey)
+		if err != nil {
+			return err
+		}
+	}
+	auditService := auditlog.NewService(auditlog.NewRepository(db))
+	greyboxService := greybox.NewService(greybox.NewRepository(db), auditService, masterCipher)
 	scanService := scan.NewService(
 		scan.NewRepository(db),
-		auditlog.NewService(auditlog.NewRepository(db)),
+		auditService,
 		nil,
 		safeClient,
 		scan.DefaultSafeChecks(),
 		scan.PolicyFromConfig(cfg),
 		logger,
-	)
+	).WithGreyBoxResolver(greyboxService)
 
 	aiClient, err := platformai.NewOllamaClient(platformai.Config{
 		Enabled:     cfg.AI.Enabled,

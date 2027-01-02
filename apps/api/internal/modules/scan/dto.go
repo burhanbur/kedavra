@@ -8,12 +8,14 @@ import (
 )
 
 type TriggerScanRequest struct {
-	Profile string `json:"profile" validate:"required,oneof=passive safe standard active"`
-	Mode    string `json:"mode" validate:"omitempty,oneof=black_box"`
+	Profile       string  `json:"profile" validate:"required,oneof=passive safe standard active"`
+	Mode          string  `json:"mode" validate:"omitempty,oneof=black_box grey_box"`
+	AuthProfileID *string `json:"auth_profile_id" validate:"omitempty,uuid"`
 }
 
 type JobPayload struct {
-	ScanRunID string `json:"scan_run_id"`
+	ScanRunID     string `json:"scan_run_id"`
+	AuthProfileID string `json:"auth_profile_id,omitempty"`
 }
 
 type CheckResponse struct {

@@ -90,6 +90,22 @@ func WithRedirectPolicy(ctx context.Context, policy RedirectPolicy) context.Cont
 	return context.WithValue(ctx, redirectPolicyContextKey{}, policy)
 }
 
+type authHeaderContextKey struct{}
+
+type authHeader struct {
+	name  string
+	value string
+}
+
+// WithSameOriginAuthHeader attaches a single authenticated header for the initial
+// same-origin request only. Redirects that leave the initial origin strip it.
+func WithSameOriginAuthHeader(ctx context.Context, name, value string) context.Context {
+	if strings.TrimSpace(name) == "" || value == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, authHeaderContextKey{}, authHeader{name: strings.TrimSpace(name), value: value})
+}
+
 type remoteIPHolder struct {
 	ip string
 }
@@ -289,6 +305,9 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*Response, error) {
 	if clone.Header.Get("User-Agent") == "" {
 		clone.Header.Set("User-Agent", c.userAgent)
 	}
+	if ah, ok := ctx.Value(authHeaderContextKey{}).(authHeader); ok && ah.name != "" && ah.value != "" {
+		clone.Header.Set(ah.name, ah.value)
+	}
 
 	var resp *http.Response
 	if policy.NoFollow {
@@ -361,6 +380,9 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 			req.Header.Del("Authorization")
 			req.Header.Del("Cookie")
 			req.Header.Del("Proxy-Authorization")
+			if ah, ok := req.Context().Value(authHeaderContextKey{}).(authHeader); ok && ah.name != "" {
+				req.Header.Del(ah.name)
+			}
 		}
 	}
 	return nil

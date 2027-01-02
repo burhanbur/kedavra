@@ -24,13 +24,29 @@ export async function listAssetScans(
   return { items: parsed.data, meta: parsed.meta }
 }
 
+export interface TriggerScanPayload {
+  profile: ScanProfile
+  mode?: 'black_box' | 'grey_box'
+  auth_profile_id?: string | undefined
+}
+
 export async function triggerAssetScan(
   assetId: string,
-  profile: ScanProfile,
+  payload: ScanProfile | TriggerScanPayload,
 ): Promise<ScanRun> {
+  const body =
+    typeof payload === 'string'
+      ? { profile: payload, mode: 'black_box' }
+      : {
+          profile: payload.profile,
+          mode: payload.mode ?? 'black_box',
+          ...(payload.auth_profile_id
+            ? { auth_profile_id: payload.auth_profile_id }
+            : {}),
+        }
   const response = await apiClient.post(
     `/assets/${encodeURIComponent(assetId)}/scans`,
-    { profile, mode: 'black_box' },
+    body,
   )
   return scanRunEnvelopeSchema.parse(response.data).data
 }

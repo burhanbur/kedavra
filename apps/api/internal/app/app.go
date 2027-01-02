@@ -14,11 +14,13 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
+	platformcrypto "github.com/bmafazi/kedavra/apps/api/internal/platform/crypto"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	platformqueue "github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	platformredis "github.com/bmafazi/kedavra/apps/api/internal/platform/redis"
@@ -88,9 +90,20 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		_ = platformdatabase.Close(db)
 		return nil, err
 	}
+	var masterCipher *platformcrypto.Cipher
+	if cfg.Crypto.MasterKey != "" {
+		masterCipher, err = platformcrypto.NewCipher(cfg.Crypto.MasterKey)
+		if err != nil {
+			_ = redisClient.Close()
+			_ = platformdatabase.Close(db)
+			return nil, err
+		}
+	}
+	greyboxService := greybox.NewService(greybox.NewRepository(db), auditLogService, masterCipher)
+	greyboxHandler := greybox.NewHandler(greyboxService, validator)
 	queueClient := platformqueue.NewClient(cfg.Redis)
 	scanHandler := scan.NewHandler(
-		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger),
+		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger).WithGreyBoxResolver(greyboxService),
 		validator,
 	)
 	aiClient, err := platformai.NewOllamaClient(platformai.Config{
@@ -139,6 +152,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Scan:              scanHandler,
 		AI:                aiHandler,
 		Assessment:        assessmentHandler,
+		GreyBox:           greyboxHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

@@ -1539,6 +1539,63 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/greybox-profiles:
+    get:
+      tags: [GreyBox]
+      summary: Daftar metadata profil auth sementara (greybox.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar metadata tanpa secret
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [GreyBox]
+      summary: Buat profil auth sementara terenkripsi AES-256-GCM (greybox.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateGreyBoxProfileInput" }
+      responses:
+        "201":
+          description: Profil tersimpan terenkripsi
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/greybox-profiles/{profileId}:
+    patch:
+      tags: [GreyBox]
+      summary: Perbarui atau rotasi secret profil auth sementara (greybox.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: profileId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Profil diperbarui
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    delete:
+      tags: [GreyBox]
+      summary: Hapus profil auth sementara (greybox.manage)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: profileId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Profil dihapus
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
@@ -2440,3 +2497,12 @@ components:
         status: { type: string, enum: [not_started, pass, fail, not_applicable] }
         notes: { type: string, maxLength: 2000, nullable: true }
         evidence_url: { type: string, maxLength: 512, nullable: true }
+    CreateGreyBoxProfileInput:
+      type: object
+      required: [name, auth_type, secret, expires_at]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        auth_type: { type: string, enum: [bearer_token, cookie, custom_header] }
+        secret: { type: string, minLength: 4, maxLength: 4096, writeOnly: true }
+        role_label: { type: string, default: standard_user }
+        expires_at: { type: string, format: date-time }

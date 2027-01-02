@@ -19,6 +19,7 @@ import {
   type ScanProfile,
   type ScanStatus,
 } from '@/features/scans/schemas/scan.schema'
+import { useGreyboxProfiles } from '@/features/greybox/hooks/use-greybox'
 import {
   useAssetScans,
   useCancelScan,
@@ -61,11 +62,15 @@ function CheckIcon({ status }: { readonly status: CheckStatus }) {
 
 export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
   const [profile, setProfile] = useState<ScanProfile>('safe')
+  const [mode, setMode] = useState<'black_box' | 'grey_box'>('black_box')
+  const [authProfileId, setAuthProfileId] = useState<string>('')
   const [selectedRunId, setSelectedRunId] = useState<string>('')
   const [actionError, setActionError] = useState<string | null>(null)
 
   const queryClient = useQueryClient()
   const listQuery = useAssetScans(assetId)
+  const greyboxQuery = useGreyboxProfiles(assetId)
+  const usableProfiles = (greyboxQuery.data ?? []).filter((p) => p.is_active && !p.is_expired)
   const triggerMutation = useTriggerScan(assetId)
   const cancelMutation = useCancelScan(assetId)
 
@@ -92,8 +97,16 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
 
   async function handleStartScan() {
     setActionError(null)
+    if (mode === 'grey_box' && !authProfileId) {
+      setActionError('Pilih profil auth test non-admin yang aktif sebelum menjalankan scan grey-box.')
+      return
+    }
     try {
-      const created = await triggerMutation.mutateAsync(profile)
+      const created = await triggerMutation.mutateAsync({
+        profile,
+        mode,
+        auth_profile_id: mode === 'grey_box' ? authProfileId : undefined,
+      })
       setSelectedRunId(created.id)
     } catch (error) {
       setActionError(normalizeApiError(error).message)
@@ -122,7 +135,47 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+            <div className="space-y-1">
+              <label
+                htmlFor="scan-mode-select"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Mode Uji
+              </label>
+              <select
+                id="scan-mode-select"
+                value={mode}
+                onChange={(e) => setMode(e.target.value as 'black_box' | 'grey_box')}
+                className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="black_box">Black-Box (tanpa login)</option>
+                <option value="grey_box">Grey-Box (akun test sementara)</option>
+              </select>
+            </div>
+            {mode === 'grey_box' ? (
+              <div className="space-y-1">
+                <label
+                  htmlFor="scan-auth-profile-select"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Profil Auth Test
+                </label>
+                <select
+                  id="scan-auth-profile-select"
+                  value={authProfileId}
+                  onChange={(e) => setAuthProfileId(e.target.value)}
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                >
+                  <option value="">-- Pilih profil aktif --</option>
+                  {usableProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.role_label})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
             <div className="space-y-1">
               <label
                 htmlFor="scan-profile-select"
@@ -157,6 +210,11 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
               {hasActiveRun ? 'Scan Sedang Berjalan' : 'Mulai Scan'}
             </Button>
           </div>
+          {mode === 'grey_box' ? (
+            <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
+              Peringatan: Gunakan HANYA akun test non-admin sementara. Profil kedaluwarsa otomatis ditolak oleh server.
+            </p>
+          ) : null}
           {actionError ? (
             <p
               className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"

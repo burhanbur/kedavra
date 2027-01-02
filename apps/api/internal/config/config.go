@@ -9,6 +9,7 @@ import (
 	"time"
 
 	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
+	platformcrypto "github.com/bmafazi/kedavra/apps/api/internal/platform/crypto"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	"github.com/joho/godotenv"
 )
@@ -27,6 +28,7 @@ type Config struct {
 	Log       LogConfig
 	Scanner   ScannerConfig
 	AI        AIConfig
+	Crypto    CryptoConfig
 }
 
 type AppConfig struct {
@@ -129,6 +131,10 @@ type AIConfig struct {
 	Concurrency    int
 }
 
+type CryptoConfig struct {
+	MasterKey string
+}
+
 // Load reads environment variables and validates the resulting configuration.
 func Load() (Config, error) {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -199,6 +205,9 @@ func Load() (Config, error) {
 				MaxRedirects:    envInt("SCANNER_MAX_REDIRECTS", safefetch.DefaultMaxRedirects),
 			}
 		}(),
+		Crypto: CryptoConfig{
+			MasterKey: os.Getenv("KEDAVRA_MASTER_KEY"),
+		},
 		AI: func() AIConfig {
 			aiEnabled, aiInvalid := envBoolStrict("AI_ENABLED")
 			return AIConfig{
@@ -271,6 +280,13 @@ func (c Config) validateSecurity() []string {
 	}
 	if c.CORS.AllowCredentials && contains(c.CORS.AllowedOrigins, "*") {
 		problems = append(problems, "CORS origin wildcard tidak boleh digunakan bersama credentials")
+	}
+	if strings.TrimSpace(c.Crypto.MasterKey) != "" {
+		if _, err := platformcrypto.ParseKey(c.Crypto.MasterKey); err != nil {
+			problems = append(problems, "KEDAVRA_MASTER_KEY harus tepat 32 byte (raw 32 char, 64 hex, atau base64 32 byte)")
+		}
+	} else if strings.EqualFold(c.App.Environment, "production") || strings.EqualFold(c.App.Environment, "staging") {
+		problems = append(problems, "KEDAVRA_MASTER_KEY wajib diisi pada environment staging/production")
 	}
 	if c.AI.enabledInvalid {
 		problems = append(problems, "AI_ENABLED harus berupa boolean valid (true/false)")
