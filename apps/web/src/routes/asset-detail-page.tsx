@@ -22,6 +22,7 @@ import { AssetTechnologiesCard } from '@/features/assets/components/asset-techno
 import { AssetBaselinesPanel } from '@/features/baselines/components/asset-baselines-panel'
 import { GreyboxProfilesPanel } from '@/features/greybox/components/greybox-profiles-panel'
 import { AssetDependenciesPanel } from '@/features/dependencies/components/asset-dependencies-panel'
+import { WhiteboxConfigWizard } from '@/features/whitebox/components/whitebox-config-wizard'
 import { AssetReportsPanel } from '@/features/reports/components/asset-reports-panel'
 import {
   FindingStatusBadge,
@@ -33,7 +34,7 @@ import { useFindings } from '@/features/findings/hooks/use-findings'
 import { AssetScansPanel } from '@/features/scans/components/asset-scans-panel'
 import { cn } from '@/lib/utils'
 
-type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'reports' | 'findings'
+type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'whitebox' | 'reports' | 'findings'
 
 export function AssetDetailPage() {
   const navigate = useNavigate()
@@ -60,6 +61,7 @@ export function AssetDetailPage() {
     { id: 'checklist', label: 'Checklist OWASP' },
     { id: 'greybox', label: 'Auth Grey-Box' },
     { id: 'dependencies', label: 'Dependency (A03)' },
+    { id: 'whitebox', label: 'White-Box Config' },
     { id: 'reports', label: 'Laporan' },
     {
       id: 'findings',
@@ -268,6 +270,14 @@ export function AssetDetailPage() {
 
             {activeTab === 'checklist' ? (
               <AssetAssessmentsPanel assetId={query.data.id} />
+            ) : null}
+
+            {activeTab === 'whitebox' ? (
+              <WhiteboxConfigWizard
+                assetId={query.data.id}
+                appStack={query.data.app_stack}
+                proxyType={query.data.proxy_type}
+              />
             ) : null}
 
             {activeTab === 'dependencies' ? (

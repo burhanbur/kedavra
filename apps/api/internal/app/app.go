@@ -14,6 +14,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/configaudit"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/dependency"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/findingcollab"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
@@ -150,6 +151,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 	dependencyHandler := dependency.NewHandler(
 		dependency.NewService(dependency.NewRepository(db), auditLogService, osvClient),
 	)
+	configAuditHandler := configaudit.NewHandler(
+		configaudit.NewService(configaudit.NewRepository(db), auditLogService),
+		validator,
+	)
 	aiHandler := ai.NewHandler(
 		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
 		validator,
@@ -183,6 +188,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		GreyBox:           greyboxHandler,
 		Report:            reportHandler,
 		Dependency:        dependencyHandler,
+		ConfigAudit:       configAuditHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

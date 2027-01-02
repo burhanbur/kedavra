@@ -1846,6 +1846,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/whitebox/config-audit/playbooks:
+    get:
+      tags: [WhiteBox]
+      summary: Playbook hardening spesifik stack & proxy aset (whitebox.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar panduan hardening
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/whitebox/config-audit:
+    post:
+      tags: [WhiteBox]
+      summary: Audit .env redacted atau config Nginx/Apache2/HAProxy dengan Zero Raw Secret Policy (whitebox.manage)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input_type, content]
+              properties:
+                input_type: { type: string, enum: [env_redacted, server_config, proxy_config] }
+                filename: { type: string, maxLength: 255 }
+                content: { type: string }
+                is_client_redacted: { type: boolean }
+                persist_findings: { type: boolean }
+      responses:
+        "200":
+          description: Hasil audit tanpa menyimpan secret mentah
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
