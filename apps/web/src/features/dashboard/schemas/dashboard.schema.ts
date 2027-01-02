@@ -81,12 +81,24 @@ export const dashboardAlertItemSchema = z.object({
   created_at: z.string().datetime({ offset: true }),
 })
 
+export const dashboardFindingTrendPointSchema = z.object({
+  date: z.string(),
+  total: z.number().int().min(0),
+  critical_count: z.number().int().min(0),
+  high_count: z.number().int().min(0),
+  medium_count: z.number().int().min(0),
+  low_count: z.number().int().min(0),
+  info_count: z.number().int().min(0),
+  by_category: z.array(dashboardCountItemSchema),
+})
+
 export const dashboardTrendsSchema = z.object({
   days: z.number().int(),
   environment: z.string(),
   app_stack: z.string(),
   alerts_accessible: z.boolean(),
   health_trend: z.array(dashboardHealthPointSchema),
+  findings_trend: z.array(dashboardFindingTrendPointSchema).default([]),
   findings_by_severity: z.array(dashboardCountItemSchema),
   findings_by_category: z.array(dashboardCountItemSchema),
   riskiest_assets: z.array(dashboardRiskAssetRowSchema),

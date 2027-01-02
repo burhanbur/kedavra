@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -173,16 +174,30 @@ type DashboardAlertItem struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+// DashboardFindingTrendPoint aggregates open findings whose last_seen_at falls
+// in one UTC calendar day bucket, broken down by severity and category.
+type DashboardFindingTrendPoint struct {
+	Date          string               `json:"date"`
+	Total         int64                `json:"total"`
+	CriticalCount int64                `json:"critical_count"`
+	HighCount     int64                `json:"high_count"`
+	MediumCount   int64                `json:"medium_count"`
+	LowCount      int64                `json:"low_count"`
+	InfoCount     int64                `json:"info_count"`
+	ByCategory    []DashboardCountItem `json:"by_category"`
+}
+
 type DashboardTrendsResponse struct {
-	Days               int                     `json:"days"`
-	Environment        string                  `json:"environment"`
-	AppStack           string                  `json:"app_stack"`
-	AlertsAccessible   bool                    `json:"alerts_accessible"`
-	HealthTrend        []DashboardHealthPoint  `json:"health_trend"`
-	FindingsBySeverity []DashboardCountItem    `json:"findings_by_severity"`
-	FindingsByCategory []DashboardCountItem    `json:"findings_by_category"`
-	RiskiestAssets     []DashboardRiskAssetRow `json:"riskiest_assets"`
-	RecentAlerts       []DashboardAlertItem    `json:"recent_alerts"`
+	Days               int                          `json:"days"`
+	Environment        string                       `json:"environment"`
+	AppStack           string                       `json:"app_stack"`
+	AlertsAccessible   bool                         `json:"alerts_accessible"`
+	HealthTrend        []DashboardHealthPoint       `json:"health_trend"`
+	FindingsTrend      []DashboardFindingTrendPoint `json:"findings_trend"`
+	FindingsBySeverity []DashboardCountItem         `json:"findings_by_severity"`
+	FindingsByCategory []DashboardCountItem         `json:"findings_by_category"`
+	RiskiestAssets     []DashboardRiskAssetRow      `json:"riskiest_assets"`
+	RecentAlerts       []DashboardAlertItem         `json:"recent_alerts"`
 }
 
 var allowedTrendEnvironments = map[string]bool{
@@ -264,6 +279,7 @@ func (r *Repository) GetDashboardTrends(ctx context.Context, filter DashboardTre
 		AppStack:           filter.AppStack,
 		AlertsAccessible:   includeAlerts,
 		HealthTrend:        make([]DashboardHealthPoint, 0),
+		FindingsTrend:      make([]DashboardFindingTrendPoint, 0),
 		FindingsBySeverity: make([]DashboardCountItem, 0),
 		FindingsByCategory: make([]DashboardCountItem, 0),
 		RiskiestAssets:     make([]DashboardRiskAssetRow, 0),
@@ -292,6 +308,76 @@ func (r *Repository) GetDashboardTrends(ctx context.Context, filter DashboardTre
 	}
 
 	findingArgs := append([]any{cutoff}, assetArgs...)
+	// Time-bucketed historical aggregation of open findings (by UTC day of last_seen_at) per severity and category.
+	var bucketRows []struct {
+		Date     string `gorm:"column:date"`
+		Severity string `gorm:"column:severity"`
+		Category string `gorm:"column:category"`
+		Count    int64  `gorm:"column:count"`
+	}
+	bucketSQL := fmt.Sprintf(`
+		SELECT
+			TO_CHAR(f.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+			f.severity::text AS severity,
+			f.category::text AS category,
+			COUNT(*) AS count
+		FROM findings f
+		JOIN assets a ON a.id = f.asset_id
+		WHERE f.status = 'open'
+		  AND f.last_seen_at >= ?
+		  AND %s
+		GROUP BY TO_CHAR(f.last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), f.severity, f.category
+		ORDER BY date ASC, f.category ASC`, assetWhere)
+	if err := r.db.WithContext(ctx).Raw(bucketSQL, findingArgs...).Scan(&bucketRows).Error; err != nil {
+		return DashboardTrendsResponse{}, fmt.Errorf("aggregate findings trend buckets: %w", err)
+	}
+	var bucketIndex = make(map[string]int)
+	catTotals := make(map[string]map[string]int64)
+	for _, br := range bucketRows {
+		idx, exists := bucketIndex[br.Date]
+		if !exists {
+			idx = len(out.FindingsTrend)
+			bucketIndex[br.Date] = idx
+			out.FindingsTrend = append(out.FindingsTrend, DashboardFindingTrendPoint{
+				Date:       br.Date,
+				ByCategory: make([]DashboardCountItem, 0),
+			})
+			catTotals[br.Date] = make(map[string]int64)
+		}
+		pt := &out.FindingsTrend[idx]
+		pt.Total += br.Count
+		switch br.Severity {
+		case "critical":
+			pt.CriticalCount += br.Count
+		case "high":
+			pt.HighCount += br.Count
+		case "medium":
+			pt.MediumCount += br.Count
+		case "low":
+			pt.LowCount += br.Count
+		default:
+			pt.InfoCount += br.Count
+		}
+		catTotals[br.Date][br.Category] += br.Count
+	}
+	for i := range out.FindingsTrend {
+		d := out.FindingsTrend[i].Date
+		for cat, cnt := range catTotals[d] {
+			out.FindingsTrend[i].ByCategory = append(out.FindingsTrend[i].ByCategory, DashboardCountItem{
+				Key:   cat,
+				Count: cnt,
+			})
+		}
+		sort.Slice(out.FindingsTrend[i].ByCategory, func(a, b int) bool {
+			ca := out.FindingsTrend[i].ByCategory[a]
+			cb := out.FindingsTrend[i].ByCategory[b]
+			if ca.Count != cb.Count {
+				return ca.Count > cb.Count
+			}
+			return ca.Key < cb.Key
+		})
+	}
+
 	sevSQL := fmt.Sprintf(`
 		SELECT f.severity::text AS key, COUNT(*) AS count
 		FROM findings f
@@ -345,6 +431,7 @@ func (r *Repository) GetDashboardTrends(ctx context.Context, filter DashboardTre
 				COUNT(*) AS open_total_count
 			FROM findings f
 			WHERE f.status = 'open'
+			  AND f.last_seen_at >= ?
 			GROUP BY f.asset_id
 		) agg ON agg.asset_id = a.id
 		WHERE %s
@@ -355,7 +442,7 @@ func (r *Repository) GetDashboardTrends(ctx context.Context, filter DashboardTre
 			a.name ASC,
 			a.id ASC
 		LIMIT 10`, assetWhere)
-	if err := r.db.WithContext(ctx).Raw(riskSQL, assetArgs...).Scan(&out.RiskiestAssets).Error; err != nil {
+	if err := r.db.WithContext(ctx).Raw(riskSQL, findingArgs...).Scan(&out.RiskiestAssets).Error; err != nil {
 		return DashboardTrendsResponse{}, fmt.Errorf("list riskiest assets: %w", err)
 	}
 

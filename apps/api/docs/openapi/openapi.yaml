@@ -1307,7 +1307,7 @@ paths:
   /api/v1/dashboard/trends:
     get:
       tags: [Dashboard]
-      summary: Tren skor kesehatan, distribusi temuan, aplikasi paling berisiko, dan riwayat alert terbaru
+      summary: Tren harian skor kesehatan dan temuan terbuka (per severity/kategori berdasarkan last_seen_at UTC dalam rentang days), distribusi ringkas, top 10 aplikasi paling berisiko pada rentang yang sama, dan riwayat alert terbaru
       security:
         - bearerAuth: []
       parameters:
@@ -3020,7 +3020,7 @@ components:
             meta: { $ref: "#/components/schemas/PaginationMeta" }
     DashboardTrendsData:
       type: object
-      required: [days, environment, app_stack, alerts_accessible, health_trend, findings_by_severity, findings_by_category, riskiest_assets, recent_alerts]
+      required: [days, environment, app_stack, alerts_accessible, health_trend, findings_trend, findings_by_severity, findings_by_category, riskiest_assets, recent_alerts]
       properties:
         days: { type: integer, enum: [7, 14, 30, 90] }
         environment: { type: string }
@@ -3038,6 +3038,28 @@ components:
               critical_count: { type: integer, minimum: 0 }
               high_count: { type: integer, minimum: 0 }
               medium_count: { type: integer, minimum: 0 }
+        findings_trend:
+          type: array
+          description: Bucket harian UTC temuan berstatus open berdasarkan last_seen_at dalam rentang days dan filter aset.
+          items:
+            type: object
+            required: [date, total, critical_count, high_count, medium_count, low_count, info_count, by_category]
+            properties:
+              date: { type: string }
+              total: { type: integer, minimum: 0 }
+              critical_count: { type: integer, minimum: 0 }
+              high_count: { type: integer, minimum: 0 }
+              medium_count: { type: integer, minimum: 0 }
+              low_count: { type: integer, minimum: 0 }
+              info_count: { type: integer, minimum: 0 }
+              by_category:
+                type: array
+                items:
+                  type: object
+                  required: [key, count]
+                  properties:
+                    key: { type: string }
+                    count: { type: integer, minimum: 0 }
         findings_by_severity:
           type: array
           items:
