@@ -21,6 +21,7 @@ func validConfig() Config {
 		RateLimit: RateLimitConfig{Requests: 120, Window: time.Minute},
 		Queue:     QueueConfig{Concurrency: 5},
 		Scanner:   ScannerConfig{Timeout: 10 * time.Second, MaxBodyBytes: 2 * 1024 * 1024, MaxRedirects: 5},
+		AI:        AIConfig{Enabled: false, BaseURL: "http://127.0.0.1:11434", Model: "qwen4:35b", Timeout: 90 * time.Second, Concurrency: 1},
 	}
 }
 
@@ -92,6 +93,10 @@ func TestConfigValidate(t *testing.T) {
 			c.Scanner.LabAllowedHosts = []string{"*.local"}
 		}, wantErr: true},
 		{name: "invalid allow lab flag", mutate: func(c *Config) { c.Scanner.allowLabInvalid = true }, wantErr: true},
+		{name: "invalid ai enabled flag", mutate: func(c *Config) { c.AI.enabledInvalid = true }, wantErr: true},
+		{name: "ai concurrency 3 rejected", mutate: func(c *Config) { c.AI.Concurrency = 3 }, wantErr: true},
+		{name: "ai enabled requires valid url", mutate: func(c *Config) { c.AI.Enabled = true; c.AI.BaseURL = "http://user:pw@127.0.0.1:11434" }, wantErr: true},
+		{name: "ai enabled valid local url", mutate: func(c *Config) { c.AI.Enabled = true; c.AI.BaseURL = "http://127.0.0.1:11434"; c.AI.Model = "qwen4:35b" }, wantErr: false},
 	}
 
 	for _, test := range tests {

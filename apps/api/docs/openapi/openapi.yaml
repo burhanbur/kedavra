@@ -1305,6 +1305,104 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
+  /api/v1/findings/{id}/ai-analyses:
+    get:
+      tags: [AI]
+      summary: Daftar anotasi AI untuk temuan (ai.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar analisis AI
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisListEnvelope" }
+        "404":
+          description: Temuan tidak ditemukan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    post:
+      tags: [AI]
+      summary: Minta anotasi AI read-only untuk temuan (ai.analyze)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RequestAIAnalysisInput" }
+      responses:
+        "200":
+          description: AI nonaktif sehingga anotasi dilewati
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisEnvelope" }
+        "202":
+          description: Job analisis AI masuk antrean
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisEnvelope" }
+        "422":
+          description: Input tidak valid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /api/v1/scans/{id}/ai-analyses:
+    get:
+      tags: [AI]
+      summary: Daftar anotasi AI untuk riwayat scan (ai.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar analisis AI
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisListEnvelope" }
+    post:
+      tags: [AI]
+      summary: Minta second-opinion anti-judol AI untuk scan (ai.analyze)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RequestAIAnalysisInput" }
+      responses:
+        "200":
+          description: AI nonaktif sehingga anotasi dilewati
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisEnvelope" }
+        "202":
+          description: Job analisis AI masuk antrean
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisEnvelope" }
+  /api/v1/ai-analyses/{id}:
+    get:
+      tags: [AI]
+      summary: Detail hasil anotasi AI (ai.read)
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Detail analisis AI
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AIAnalysisEnvelope" }
+        "404":
+          description: Analisis AI tidak ditemukan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
@@ -2142,3 +2240,47 @@ components:
           properties:
             data: { $ref: "#/components/schemas/DashboardSummaryData" }
             meta: { $ref: "#/components/schemas/PaginationMeta" }
+    RequestAIAnalysisInput:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [finding_explain, judol_second_opinion]
+    AIAnalysis:
+      type: object
+      required: [id, kind, status, provider, model_name, prompt_version, structured_output, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind: { type: string, enum: [finding_explain, judol_second_opinion, executive_summary, remediation_qa] }
+        status: { type: string, enum: [queued, running, completed, failed, skipped] }
+        finding_id: { type: string, format: uuid, nullable: true }
+        scan_run_id: { type: string, format: uuid, nullable: true }
+        provider: { type: string }
+        model_name: { type: string }
+        prompt_version: { type: string }
+        verdict: { type: string, nullable: true }
+        confidence: { type: number, minimum: 0, maximum: 1, nullable: true }
+        summary_plain: { type: string, nullable: true }
+        remediation_suggestion: { type: string, nullable: true }
+        structured_output: { type: object, additionalProperties: true }
+        input_tokens: { type: integer, nullable: true }
+        output_tokens: { type: integer, nullable: true }
+        duration_ms: { type: integer, nullable: true }
+        error_message: { type: string, nullable: true }
+        requested_by: { type: string, format: uuid, nullable: true }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+    AIAnalysisEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AIAnalysis" }
+    AIAnalysisListEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/SuccessEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/AIAnalysis" }

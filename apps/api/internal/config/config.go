@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/safefetch"
 	"github.com/joho/godotenv"
 )
@@ -25,6 +26,7 @@ type Config struct {
 	Queue     QueueConfig
 	Log       LogConfig
 	Scanner   ScannerConfig
+	AI        AIConfig
 }
 
 type AppConfig struct {
@@ -118,6 +120,15 @@ type ScannerConfig struct {
 	MaxRedirects    int
 }
 
+type AIConfig struct {
+	Enabled        bool
+	enabledInvalid bool
+	BaseURL        string
+	Model          string
+	Timeout        time.Duration
+	Concurrency    int
+}
+
 // Load reads environment variables and validates the resulting configuration.
 func Load() (Config, error) {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -188,6 +199,17 @@ func Load() (Config, error) {
 				MaxRedirects:    envInt("SCANNER_MAX_REDIRECTS", safefetch.DefaultMaxRedirects),
 			}
 		}(),
+		AI: func() AIConfig {
+			aiEnabled, aiInvalid := envBoolStrict("AI_ENABLED")
+			return AIConfig{
+				Enabled:        aiEnabled,
+				enabledInvalid: aiInvalid,
+				BaseURL:        envString("OLLAMA_BASE_URL", platformai.DefaultOllamaBaseURL),
+				Model:          envString("OLLAMA_MODEL", platformai.DefaultOllamaModel),
+				Timeout:        envDuration("AI_TIMEOUT", platformai.DefaultTimeout),
+				Concurrency:    envInt("AI_CONCURRENCY", platformai.DefaultConcurrency),
+			}
+		}(),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -249,6 +271,23 @@ func (c Config) validateSecurity() []string {
 	}
 	if c.CORS.AllowCredentials && contains(c.CORS.AllowedOrigins, "*") {
 		problems = append(problems, "CORS origin wildcard tidak boleh digunakan bersama credentials")
+	}
+	if c.AI.enabledInvalid {
+		problems = append(problems, "AI_ENABLED harus berupa boolean valid (true/false)")
+	}
+	if c.AI.Timeout < 5*time.Second || c.AI.Timeout > 180*time.Second {
+		problems = append(problems, "AI_TIMEOUT harus berada pada rentang 5s-180s")
+	}
+	if c.AI.Concurrency < 1 || c.AI.Concurrency > 2 {
+		problems = append(problems, "AI_CONCURRENCY harus berada pada rentang 1-2")
+	}
+	if c.AI.Enabled {
+		if _, err := platformai.ValidateBaseURL(c.AI.BaseURL); err != nil {
+			problems = append(problems, err.Error())
+		}
+		if strings.TrimSpace(c.AI.Model) == "" {
+			problems = append(problems, "OLLAMA_MODEL wajib diisi jika AI_ENABLED=true")
+		}
 	}
 	if c.Scanner.allowLabInvalid {
 		problems = append(problems, "ALLOW_LAB_TARGETS harus berupa boolean valid (true/false)")

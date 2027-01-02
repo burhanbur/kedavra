@@ -9,8 +9,10 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	"github.com/bmafazi/kedavra/apps/api/internal/jobs"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/ai"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
+	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	platformlogger "github.com/bmafazi/kedavra/apps/api/internal/platform/logger"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
@@ -63,6 +65,25 @@ func run(logger *slog.Logger) error {
 		logger,
 	)
 
+	aiClient, err := platformai.NewOllamaClient(platformai.Config{
+		Enabled:     cfg.AI.Enabled,
+		BaseURL:     cfg.AI.BaseURL,
+		Model:       cfg.AI.Model,
+		Timeout:     cfg.AI.Timeout,
+		Concurrency: cfg.AI.Concurrency,
+	})
+	if err != nil {
+		return err
+	}
+	aiService := ai.NewService(
+		ai.NewRepository(db),
+		auditlog.NewService(auditlog.NewRepository(db)),
+		nil,
+		aiClient,
+		cfg.AI.Timeout,
+		logger,
+	)
+
 	mux := asynq.NewServeMux()
 	mux.HandleFunc(jobs.ExampleType, jobs.ExampleHandler(logger))
 	mux.HandleFunc(scan.TaskScanRun, scanService.WorkerHandler())
@@ -71,9 +92,19 @@ func run(logger *slog.Logger) error {
 	if err := worker.Start(mux); err != nil {
 		return err
 	}
-	logger.Info("queue worker started", "queue", queue.Name, "concurrency", cfg.Queue.Concurrency)
+
+	aiMux := asynq.NewServeMux()
+	aiMux.HandleFunc(ai.TaskAIAnalyze, aiService.WorkerHandler())
+	aiWorker := queue.NewAIWorker(cfg, logger)
+	if err := aiWorker.Start(aiMux); err != nil {
+		worker.Shutdown()
+		return err
+	}
+
+	logger.Info("queue worker started", "queue", queue.Name, "concurrency", cfg.Queue.Concurrency, "ai_queue", queue.AIName, "ai_concurrency", cfg.AI.Concurrency, "ai_enabled", cfg.AI.Enabled)
 	<-ctx.Done()
 	logger.Info("worker shutdown signal received")
+	aiWorker.Shutdown()
 	worker.Shutdown()
 	return nil
 }

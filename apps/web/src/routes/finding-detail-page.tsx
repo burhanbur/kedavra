@@ -15,6 +15,7 @@ import {
   PROXY_TYPE_OPTIONS,
   getOptionLabel,
 } from '@/features/assets'
+import { FindingAIPanel } from '@/features/ai/components/finding-ai-panel'
 import {
   FindingStatusBadge,
   ModeBadge,
@@ -279,6 +280,8 @@ export function FindingDetailPage() {
                 )}
               </CardContent>
             </Card>
+
+            <FindingAIPanel findingId={finding.id} category={finding.category} />
           </>
         )}
       </div>

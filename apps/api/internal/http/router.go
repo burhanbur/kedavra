@@ -5,6 +5,7 @@ import (
 
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	httpmiddleware "github.com/bmafazi/kedavra/apps/api/internal/http/middleware"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/ai"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
@@ -28,6 +29,7 @@ type Routes struct {
 	Asset             *asset.Handler
 	Verification      *verification.Handler
 	Scan              *scan.Handler
+	AI                *ai.Handler
 	RateLimit         fiber.Handler
 	Authenticate      fiber.Handler
 	RequirePermission permissionMiddleware
@@ -57,6 +59,7 @@ func Register(app *fiber.App, cfg config.Config, routes Routes) {
 	asset.RegisterRoutes(api, routes.Asset, routes.Authenticate, assetPermissionMiddleware(routes.RequirePermission))
 	verification.RegisterRoutes(api, routes.Verification, routes.Authenticate, verificationPermissionMiddleware(routes.RequirePermission))
 	scan.RegisterRoutes(api, routes.Scan, routes.Authenticate, scanPermissionMiddleware(routes.RequirePermission))
+	ai.RegisterRoutes(api, routes.AI, routes.Authenticate, aiPermissionMiddleware(routes.RequirePermission))
 }
 
 func userPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
@@ -80,5 +83,9 @@ func verificationPermissionMiddleware(require permissionMiddleware) func(string)
 }
 
 func scanPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
+	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
+}
+
+func aiPermissionMiddleware(require permissionMiddleware) func(string) fiber.Handler {
 	return func(permissionCode string) fiber.Handler { return require(permissionCode) }
 }

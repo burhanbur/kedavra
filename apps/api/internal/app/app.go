@@ -9,6 +9,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
 	httptransport "github.com/bmafazi/kedavra/apps/api/internal/http"
 	httpmiddleware "github.com/bmafazi/kedavra/apps/api/internal/http/middleware"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/ai"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
@@ -16,6 +17,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/user"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/verification"
+	platformai "github.com/bmafazi/kedavra/apps/api/internal/platform/ai"
 	platformdatabase "github.com/bmafazi/kedavra/apps/api/internal/platform/database"
 	platformqueue "github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	platformredis "github.com/bmafazi/kedavra/apps/api/internal/platform/redis"
@@ -90,6 +92,23 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		scan.NewService(scan.NewRepository(db), auditLogService, queueClient, safeClient, nil, scan.PolicyFromConfig(cfg), logger),
 		validator,
 	)
+	aiClient, err := platformai.NewOllamaClient(platformai.Config{
+		Enabled:     cfg.AI.Enabled,
+		BaseURL:     cfg.AI.BaseURL,
+		Model:       cfg.AI.Model,
+		Timeout:     cfg.AI.Timeout,
+		Concurrency: cfg.AI.Concurrency,
+	})
+	if err != nil {
+		_ = queueClient.Close()
+		_ = redisClient.Close()
+		_ = platformdatabase.Close(db)
+		return nil, err
+	}
+	aiHandler := ai.NewHandler(
+		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
+		validator,
+	)
 	verificationHandler := verification.NewHandler(
 		verification.NewService(verification.NewRepository(db), auditLogService, verification.NewVerifier(safeClient, nil)),
 		validator,
@@ -113,6 +132,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		Asset:             assetHandler,
 		Verification:      verificationHandler,
 		Scan:              scanHandler,
+		AI:                aiHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

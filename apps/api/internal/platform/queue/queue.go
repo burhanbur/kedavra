@@ -13,7 +13,10 @@ import (
 	"github.com/hibiken/asynq"
 )
 
-const Name = "kedavra"
+const (
+	Name   = "kedavra"
+	AIName = "kedavra_ai"
+)
 
 type enqueuer interface {
 	EnqueueContext(context.Context, *asynq.Task, ...asynq.Option) (*asynq.TaskInfo, error)
@@ -30,14 +33,25 @@ func NewClient(cfg config.RedisConfig) *Client {
 // Dispatch enqueues a job with three retries and a one-minute execution timeout.
 // A nil error means queued, not completed. Never include secrets in payloads.
 func (c *Client) Dispatch(ctx context.Context, taskType string, payload any) (string, error) {
+	return c.DispatchTo(ctx, Name, taskType, payload, time.Minute)
+}
+
+// DispatchTo enqueues a JSON job to a specific queue with a bounded execution timeout.
+func (c *Client) DispatchTo(ctx context.Context, queueName, taskType string, payload any, timeout time.Duration) (string, error) {
 	if taskType == "" {
 		return "", fmt.Errorf("job type is required")
+	}
+	if queueName == "" {
+		queueName = Name
+	}
+	if timeout <= 0 {
+		timeout = time.Minute
 	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return "", fmt.Errorf("encode job: %w", err)
 	}
-	info, err := c.client.EnqueueContext(ctx, asynq.NewTask(taskType, data), asynq.Queue(Name), asynq.MaxRetry(3), asynq.Timeout(time.Minute))
+	info, err := c.client.EnqueueContext(ctx, asynq.NewTask(taskType, data), asynq.Queue(queueName), asynq.MaxRetry(3), asynq.Timeout(timeout))
 	if err != nil {
 		return "", fmt.Errorf("dispatch job: %w", err)
 	}
@@ -51,6 +65,24 @@ func NewWorker(cfg config.Config, logger *slog.Logger) *asynq.Server {
 	return asynq.NewServer(redisOptions(cfg.Redis), asynq.Config{
 		Concurrency:     cfg.Queue.Concurrency,
 		Queues:          map[string]int{Name: 1},
+		ShutdownTimeout: cfg.App.ShutdownTimeout,
+		Logger:          workerLogger{logger},
+	})
+}
+
+// NewAIWorker constructs a dedicated low-concurrency worker for optional Ollama jobs
+// so slow LLM inference never blocks the main scan queue.
+func NewAIWorker(cfg config.Config, logger *slog.Logger) *asynq.Server {
+	concurrency := cfg.AI.Concurrency
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	if concurrency > 2 {
+		concurrency = 2
+	}
+	return asynq.NewServer(redisOptions(cfg.Redis), asynq.Config{
+		Concurrency:     concurrency,
+		Queues:          map[string]int{AIName: 1},
 		ShutdownTimeout: cfg.App.ShutdownTimeout,
 		Logger:          workerLogger{logger},
 	})
