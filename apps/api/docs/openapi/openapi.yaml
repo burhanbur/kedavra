@@ -1596,6 +1596,19 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+  /api/v1/assets/{id}/technologies:
+    get:
+      tags: [Assets]
+      summary: Inventaris teknologi hasil fingerprinting pasif (assets.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar teknologi terdeteksi beserta indikator EOL
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:

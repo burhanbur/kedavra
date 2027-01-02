@@ -483,6 +483,16 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 			}); err != nil {
 				return err
 			}
+			if chk.Key() == CheckKeyTechFingerprint && len(res.Details) > 0 {
+				var fpPayload struct {
+					Detected []DetectedTechnology `json:"detected"`
+				}
+				if json.Unmarshal(res.Details, &fpPayload) == nil && len(fpPayload.Detected) > 0 {
+					if uErr := txRepo.UpsertAssetTechnologies(ctx, asset.ID, fpPayload.Detected, s.now()); uErr != nil {
+						return uErr
+					}
+				}
+			}
 
 			for _, cand := range res.Findings {
 				finding, _, uErr := txRepo.upsertFindingAndOccurrence(ctx, UpsertFindingInput{

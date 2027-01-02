@@ -18,6 +18,7 @@ import {
   useDeleteAsset,
 } from '@/features/assets'
 import { AssetAssessmentsPanel } from '@/features/assessments/components/asset-assessments-panel'
+import { AssetTechnologiesCard } from '@/features/assets/components/asset-technologies-card'
 import { AssetBaselinesPanel } from '@/features/baselines/components/asset-baselines-panel'
 import { GreyboxProfilesPanel } from '@/features/greybox/components/greybox-profiles-panel'
 import {
@@ -247,6 +248,10 @@ export function AssetDetailPage() {
                   </CardContent>
                 </Card>
               </div>
+            ) : null}
+
+            {activeTab === 'overview' ? (
+              <AssetTechnologiesCard assetId={query.data.id} />
             ) : null}
 
             {activeTab === 'scans' ? (

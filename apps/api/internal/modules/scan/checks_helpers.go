@@ -27,6 +27,7 @@ var envKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 func DefaultSafeChecks() []ScannerCheck {
 	return []ScannerCheck{
 		ReachabilityCheck{},
+		TechFingerprintCheck{},
 		TLSCertCheck{},
 		MixedContentCheck{},
 		SecurityHeadersCheck{},

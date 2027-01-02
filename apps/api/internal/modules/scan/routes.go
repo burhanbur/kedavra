@@ -12,6 +12,9 @@ func RegisterRoutes(api fiber.Router, handler *Handler, authenticate fiber.Handl
 	assetFindings := api.Group("/assets/:id/findings", authenticate)
 	assetFindings.Get("/", require("findings.read"), handler.ListAssetFindings)
 
+	assetTech := api.Group("/assets/:id/technologies", authenticate)
+	assetTech.Get("/", require("assets.read"), handler.ListTechnologies)
+
 	assetBaselines := api.Group("/assets/:id/baselines", authenticate)
 	assetBaselines.Get("/", require("baselines.read"), handler.ListBaselines)
 	assetBaselines.Post("/", require("baselines.manage"), handler.CreateBaseline)
