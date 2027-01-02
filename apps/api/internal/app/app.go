@@ -14,6 +14,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/asset"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auditlog"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/auth"
+	"github.com/bmafazi/kedavra/apps/api/internal/modules/dependency"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/findingcollab"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/greybox"
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/rbac"
@@ -145,6 +146,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		report.NewService(report.NewRepository(db), auditLogService, assessmentService, reportStore, logger),
 		validator,
 	)
+	osvClient := dependency.NewHTTPOSVClient(cfg.OSV.Enabled, cfg.OSV.Endpoint, cfg.OSV.Timeout)
+	dependencyHandler := dependency.NewHandler(
+		dependency.NewService(dependency.NewRepository(db), auditLogService, osvClient),
+	)
 	aiHandler := ai.NewHandler(
 		ai.NewService(ai.NewRepository(db), auditLogService, queueClient, aiClient, cfg.AI.Timeout, logger),
 		validator,
@@ -177,6 +182,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Applicat
 		FindingCollab:     findingCollabHandler,
 		GreyBox:           greyboxHandler,
 		Report:            reportHandler,
+		Dependency:        dependencyHandler,
 		RateLimit:         rateLimit,
 		Authenticate:      authenticate,
 		RequirePermission: requirePermission,

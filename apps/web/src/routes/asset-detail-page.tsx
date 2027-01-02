@@ -21,6 +21,7 @@ import { AssetAssessmentsPanel } from '@/features/assessments/components/asset-a
 import { AssetTechnologiesCard } from '@/features/assets/components/asset-technologies-card'
 import { AssetBaselinesPanel } from '@/features/baselines/components/asset-baselines-panel'
 import { GreyboxProfilesPanel } from '@/features/greybox/components/greybox-profiles-panel'
+import { AssetDependenciesPanel } from '@/features/dependencies/components/asset-dependencies-panel'
 import { AssetReportsPanel } from '@/features/reports/components/asset-reports-panel'
 import {
   FindingStatusBadge,
@@ -32,7 +33,7 @@ import { useFindings } from '@/features/findings/hooks/use-findings'
 import { AssetScansPanel } from '@/features/scans/components/asset-scans-panel'
 import { cn } from '@/lib/utils'
 
-type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'reports' | 'findings'
+type AssetTab = 'overview' | 'scans' | 'baselines' | 'checklist' | 'greybox' | 'dependencies' | 'reports' | 'findings'
 
 export function AssetDetailPage() {
   const navigate = useNavigate()
@@ -58,6 +59,7 @@ export function AssetDetailPage() {
     { id: 'baselines', label: 'Baseline Halaman' },
     { id: 'checklist', label: 'Checklist OWASP' },
     { id: 'greybox', label: 'Auth Grey-Box' },
+    { id: 'dependencies', label: 'Dependency (A03)' },
     { id: 'reports', label: 'Laporan' },
     {
       id: 'findings',
@@ -266,6 +268,10 @@ export function AssetDetailPage() {
 
             {activeTab === 'checklist' ? (
               <AssetAssessmentsPanel assetId={query.data.id} />
+            ) : null}
+
+            {activeTab === 'dependencies' ? (
+              <AssetDependenciesPanel assetId={query.data.id} />
             ) : null}
 
             {activeTab === 'reports' ? (

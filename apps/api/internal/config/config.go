@@ -31,6 +31,14 @@ type Config struct {
 	Crypto    CryptoConfig
 	Nuclei    NucleiConfig
 	Storage   StorageConfig
+	OSV       OSVConfig
+}
+
+type OSVConfig struct {
+	Enabled        bool
+	enabledInvalid bool
+	Endpoint       string
+	Timeout        time.Duration
 }
 
 type StorageConfig struct {
@@ -224,6 +232,15 @@ func Load() (Config, error) {
 				MaxRedirects:    envInt("SCANNER_MAX_REDIRECTS", safefetch.DefaultMaxRedirects),
 			}
 		}(),
+		OSV: func() OSVConfig {
+			en, inv := envBoolStrict("OSV_ENABLED")
+			return OSVConfig{
+				Enabled:        en,
+				enabledInvalid: inv,
+				Endpoint:       envString("OSV_API_URL", "https://api.osv.dev/v1/querybatch"),
+				Timeout:        envDuration("OSV_TIMEOUT", 15*time.Second),
+			}
+		}(),
 		Storage: StorageConfig{
 			EvidenceDir:      envString("EVIDENCE_STORAGE_DIR", "./storage/finding-evidences"),
 			EvidenceMaxBytes: int64(envInt("EVIDENCE_MAX_BYTES", 2*1024*1024)),
@@ -295,6 +312,12 @@ func (c Config) validateApplication() []string {
 	}
 	if c.Storage.ReportMaxBytes < 1 || c.Storage.ReportMaxBytes > 50*1024*1024 {
 		problems = append(problems, "REPORT_MAX_BYTES harus berada pada rentang 1-52428800")
+	}
+	if c.OSV.enabledInvalid {
+		problems = append(problems, "OSV_ENABLED harus berupa boolean valid (true/false)")
+	}
+	if c.OSV.Timeout < time.Second || c.OSV.Timeout > 60*time.Second {
+		problems = append(problems, "OSV_TIMEOUT harus berada pada rentang 1s-60s")
 	}
 	return problems
 }

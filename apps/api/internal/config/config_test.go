@@ -24,6 +24,7 @@ func validConfig() Config {
 		AI:        AIConfig{Enabled: false, BaseURL: "http://127.0.0.1:11434", Model: "qwen4:35b", Timeout: 90 * time.Second, Concurrency: 1},
 		Nuclei:    NucleiConfig{Enabled: false, BinaryPath: "/usr/local/bin/nuclei", TemplateDir: "/opt/kedavra/nuclei-templates", RateLimit: 5, Timeout: 90 * time.Second},
 		Storage:   StorageConfig{EvidenceDir: "./storage/finding-evidences", EvidenceMaxBytes: 2 * 1024 * 1024, ReportDir: "./storage/reports", ReportMaxBytes: 5 * 1024 * 1024},
+		OSV:       OSVConfig{Enabled: false, Endpoint: "https://api.osv.dev/v1/querybatch", Timeout: 15 * time.Second},
 	}
 }
 

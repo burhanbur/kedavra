@@ -1812,6 +1812,40 @@ paths:
       responses:
         "200":
           description: Stream file laporan dengan Content-Disposition attachment dan X-Content-Type-Options nosniff
+  /api/v1/assets/{id}/dependencies/scans:
+    get:
+      tags: [SupplyChain]
+      summary: Riwayat audit lockfile dependency aset (whitebox.read)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar riwayat audit dependency
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
+    post:
+      tags: [SupplyChain]
+      summary: Unggah lockfile (composer.lock/package-lock.json/go.sum/requirements.txt) untuk audit CVE via OSV (dependencies.scan)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        "201":
+          description: Hasil audit dependency (sumber manifest tidak disimpan)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessEnvelope" }
 components:
   securitySchemes:
     bearerAuth:
