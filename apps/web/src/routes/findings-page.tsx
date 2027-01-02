@@ -40,16 +40,15 @@ export function FindingsPage() {
     severity,
     status,
     category,
+    owasp_category: owasp,
     detection_mode: mode,
     search,
-    page: owasp ? 1 : page,
-    per_page: owasp ? 100 : 20,
+    page,
+    per_page: 20,
   })
 
-  const rawItems = query.data?.items ?? []
-  const items = owasp
-    ? rawItems.filter((f) => f.owasp_category === owasp)
-    : rawItems
+  const items = query.data?.items ?? []
+  const totalItems = query.data?.meta.total ?? items.length
   const totalPages = query.data?.meta.total_pages ?? 1
 
   return (
@@ -162,7 +161,7 @@ export function FindingsPage() {
         <Card>
           <CardHeader>
             <h2 className="text-base font-semibold text-slate-950">
-              Daftar Temuan ({items.length})
+              Daftar Temuan ({totalItems})
             </h2>
           </CardHeader>
           <CardContent>
@@ -220,7 +219,7 @@ export function FindingsPage() {
               </div>
             )}
 
-            {!owasp && totalPages > 1 ? (
+            {totalPages > 1 ? (
               <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-4 text-sm">
                 <span className="text-slate-500">
                   Halaman {page} dari {totalPages}

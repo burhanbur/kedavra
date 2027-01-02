@@ -26,6 +26,7 @@ type FindingFilter struct {
 	Category      string
 	Source        string
 	DetectionMode string
+	OWASPCategory string
 	RuleCode      string
 	Search        string
 }
@@ -137,6 +138,9 @@ func (r *Repository) ListFindings(ctx context.Context, filter FindingFilter, par
 	}
 	if filter.DetectionMode != "" {
 		q = q.Where("detection_mode = ?", filter.DetectionMode)
+	}
+	if filter.OWASPCategory != "" {
+		q = q.Where("owasp_category = ?", filter.OWASPCategory)
 	}
 	if filter.RuleCode != "" {
 		q = q.Where("rule_code = ?", strings.ToUpper(filter.RuleCode))
@@ -513,6 +517,12 @@ func parseFindingFilter(c *fiber.Ctx, assetFromParam bool) (FindingFilter, error
 			return f, apperror.BadRequest("Filter detection_mode tidak valid.")
 		}
 		f.DetectionMode = mode
+	}
+	if v := strings.TrimSpace(c.Query("owasp_category")); v != "" {
+		if !oneOf(v, "A01:2025", "A02:2025", "A03:2025", "A04:2025", "A05:2025", "A06:2025", "A07:2025", "A08:2025", "A09:2025", "A10:2025") {
+			return f, apperror.BadRequest("Filter owasp_category tidak valid.")
+		}
+		f.OWASPCategory = v
 	}
 	f.RuleCode = strings.TrimSpace(c.Query("rule_code"))
 	f.Search = strings.TrimSpace(c.Query("search"))

@@ -69,6 +69,13 @@ test.describe('Kedavra full scan & remediation flow against lab/', () => {
     await expect(page.getByText('Lab Anti-Judol E2E')).toBeVisible()
     await expect(page.getByText(/Perlu Cek/)).toBeVisible()
 
+    await page.getByRole('link', { name: 'Temuan', exact: true }).click()
+    await expect(page).toHaveURL(/\/findings/)
+    const owaspReq = page.waitForRequest((req) => { try { const u = new URL(req.url()); return u.pathname.endsWith('/api/v1/findings') && u.searchParams.get('owasp_category') === 'A08:2025' } catch { return false } })
+    await page.getByLabel('Filter OWASP').selectOption('A08:2025')
+    await owaspReq
+    await expect(page.getByRole('link', { name: /indikasi sisipan konten judol atau spam pada halaman/i }).first()).toBeVisible()
+
     await page.getByRole('link', { name: 'Kamus Judol' }).click()
     await expect(page).toHaveURL(/\/rules\/keywords/)
     await expect(page.getByText('slot gacor')).toBeVisible()

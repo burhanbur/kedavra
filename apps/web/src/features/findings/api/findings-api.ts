@@ -21,6 +21,7 @@ export interface ListFindingsParams {
   category?: string
   source?: FindingSource | ''
   detection_mode?: DetectionMode | ''
+  owasp_category?: string
   rule_code?: string
   search?: string
   page?: number
@@ -45,6 +46,7 @@ export async function listFindings(
   if (params.category) query.category = params.category
   if (params.source) query.source = params.source
   if (params.detection_mode) query.detection_mode = params.detection_mode
+  if (params.owasp_category) query.owasp_category = params.owasp_category
   if (params.rule_code?.trim()) query.rule_code = params.rule_code.trim()
   if (params.search?.trim()) query.search = params.search.trim()
   const response = await apiClient.get('/findings', { params: query })

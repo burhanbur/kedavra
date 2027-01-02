@@ -81,6 +81,7 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
     if (detailRun?.status === 'completed') {
       void queryClient.invalidateQueries({ queryKey: ['findings'] })
       void queryClient.invalidateQueries({ queryKey: ['assets'] })
+      void queryClient.invalidateQueries({ queryKey: ['dashboard'] })
       void queryClient.invalidateQueries({ queryKey: ['scans', 'asset', assetId] })
     }
   }, [assetId, detailRun?.id, detailRun?.status, queryClient])

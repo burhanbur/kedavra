@@ -17,6 +17,9 @@ func RegisterRoutes(api fiber.Router, handler *Handler, authenticate fiber.Handl
 	assetBaselines.Post("/", require("baselines.manage"), handler.CreateBaseline)
 	assetBaselines.Post("/:baselineId/approve", require("baselines.manage"), handler.ApproveBaseline)
 
+	dashboard := api.Group("/dashboard", authenticate)
+	dashboard.Get("/summary", require("assets.read"), require("findings.read"), handler.GetDashboardSummary)
+
 	scans := api.Group("/scans", authenticate)
 	scans.Get("/:id", require("scans.read"), handler.Get)
 	scans.Post("/:id/cancel", require("scans.cancel"), handler.Cancel)
