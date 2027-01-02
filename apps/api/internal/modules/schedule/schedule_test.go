@@ -12,7 +12,7 @@ import (
 	"github.com/bmafazi/kedavra/apps/api/internal/modules/scan"
 	"github.com/bmafazi/kedavra/apps/api/internal/platform/queue"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
+	"github.com/hibiken/asynq"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -325,24 +325,36 @@ func TestScheduleRecoveryWithProductionQueueInspector(t *testing.T) {
 	}
 	redisCfg := config.RedisConfig{
 		Address:      redisAddr,
-		DB:           14, // isolated test DB, never DB 0
+		DB:           14, // isolated test DB; cleanup deletes only tasks created by this test
 		DialTimeout:  2 * time.Second,
 		ReadTimeout:  2 * time.Second,
 		WriteTimeout: 2 * time.Second,
 	}
-	rdb := redis.NewClient(&redis.Options{Addr: redisCfg.Address, DB: redisCfg.DB})
-	t.Cleanup(func() {
-		_ = rdb.FlushDB(context.Background())
-		_ = rdb.Close()
+	inspector := asynq.NewInspector(asynq.RedisClientOpt{
+		Addr:         redisCfg.Address,
+		DB:           redisCfg.DB,
+		DialTimeout:  redisCfg.DialTimeout,
+		ReadTimeout:  redisCfg.ReadTimeout,
+		WriteTimeout: redisCfg.WriteTimeout,
 	})
+	t.Cleanup(func() { _ = inspector.Close() })
 
 	qClient := queue.NewClient(redisCfg)
 	t.Cleanup(func() { _ = qClient.Close() })
 
+	var createdTaskIDs []string
+	t.Cleanup(func() {
+		for _, id := range createdTaskIDs {
+			_ = inspector.DeleteTask(queue.Name, id)
+		}
+	})
+
 	// Seed an unrelated job so queue "kedavra" DEFINITIVELY exists in Redis.
-	if _, err := qClient.Dispatch(context.Background(), "example:ping", map[string]string{"seed": "true"}); err != nil {
+	seedTaskID, err := qClient.Dispatch(context.Background(), "example:ping", map[string]string{"seed": "true"})
+	if err != nil {
 		t.Fatalf("seed Redis queue: %v", err)
 	}
+	createdTaskIDs = append(createdTaskIDs, seedTaskID)
 
 	userID := uuid.New()
 	assetID := uuid.New()
@@ -384,6 +396,11 @@ func TestScheduleRecoveryWithProductionQueueInspector(t *testing.T) {
 	res, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 10, 30, 5, 0, time.UTC))
 	if err != nil || res.Dispatched != 1 {
 		t.Fatalf("expected recovery + 1 dispatch with real inspector, got %+v err=%v", res, err)
+	}
+	var dispatchedIDs []uuid.UUID
+	_ = db.Raw(`SELECT id FROM scan_runs WHERE asset_id = ? AND id <> ?`, assetID, lostRunID).Scan(&dispatchedIDs)
+	for _, id := range dispatchedIDs {
+		createdTaskIDs = append(createdTaskIDs, ScheduledTaskID(id))
 	}
 	var lostStatus string
 	_ = db.Raw(`SELECT status::text FROM scan_runs WHERE id = ?`, lostRunID).Scan(&lostStatus)
