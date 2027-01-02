@@ -244,4 +244,57 @@ func TestScheduleIntegration(t *testing.T) {
 		t.Fatalf("expected 0 stuck queued runs after enqueue failure, got %d", queuedLeft)
 	}
 	_ = svc.Delete(context.Background(), verifiedAssetID.String(), created.ID.String(), userID, "127.0.0.1")
+
+	// Condition E: Deleted schedule (ON DELETE SET NULL sets schedule_id = NULL) whose orphaned queued run
+	// is missing from queue MUST still be recovered via audit_logs('schedule.dispatched') without touching manual runs.
+	disp.err = nil
+	oldSched, err := svc.Create(context.Background(), verifiedAssetID.String(), CreateScheduleRequest{CronExpr: "*/30 * * * *", Profile: "passive"}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preDelDisp, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 13, 0, 5, 0, time.UTC))
+	if err != nil || preDelDisp.Dispatched != 1 {
+		t.Fatalf("expected pre-delete dispatch, got %+v err=%v", preDelDisp, err)
+	}
+	orphanedAfterDeleteRunID, _ := uuid.Parse(disp.tasks[len(disp.tasks)-1].ScanRunID)
+	if err := svc.Delete(context.Background(), verifiedAssetID.String(), oldSched.ID.String(), userID, "127.0.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	var nullSchedID *string
+	if err := db.Raw(`SELECT schedule_id::text FROM scan_runs WHERE id = ?`, orphanedAfterDeleteRunID).Row().Scan(&nullSchedID); err != nil {
+		t.Fatal(err)
+	}
+	if nullSchedID != nil {
+		t.Fatalf("expected ON DELETE SET NULL on schedule_id, got %v", *nullSchedID)
+	}
+	_ = db.Exec(`UPDATE scan_runs SET created_at = ?, started_at = NULL WHERE id = ?`,
+		time.Date(2027, 1, 2, 12, 30, 0, 0, time.UTC), orphanedAfterDeleteRunID)
+
+	newSched, err := svc.Create(context.Background(), verifiedAssetID.String(), CreateScheduleRequest{CronExpr: "*/30 * * * *", Profile: "passive"}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First test Condition F: legacy job found by HasTask -> run MUST stay queued and NOT be cancelled.
+	insp.present[ScheduledTaskID(orphanedAfterDeleteRunID)] = true
+	sLegacy, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 13, 30, 5, 0, time.UTC))
+	if err != nil || sLegacy.Dispatched != 0 || sLegacy.Skipped != 1 {
+		t.Fatalf("expected legacy live job to block recovery, got %+v err=%v", sLegacy, err)
+	}
+	var orphanStatus string
+	_ = db.Raw(`SELECT status::text FROM scan_runs WHERE id = ?`, orphanedAfterDeleteRunID).Scan(&orphanStatus)
+	if orphanStatus != "queued" {
+		t.Fatalf("legacy job must stay queued, got %s", orphanStatus)
+	}
+	// Now legacy job is definitively absent -> recovered to failed even with schedule_id IS NULL!
+	delete(insp.present, ScheduledTaskID(orphanedAfterDeleteRunID))
+	tasksBefore := len(disp.tasks)
+	sPostDel, err := svc.DispatchDue(context.Background(), time.Date(2027, 1, 2, 14, 0, 5, 0, time.UTC))
+	if err != nil || sPostDel.Dispatched != 1 || len(disp.tasks) != tasksBefore+1 {
+		t.Fatalf("expected post-delete orphaned run recovery + 1 dispatch, got %+v err=%v", sPostDel, err)
+	}
+	_ = db.Raw(`SELECT status::text FROM scan_runs WHERE id = ?`, orphanedAfterDeleteRunID).Scan(&orphanStatus)
+	if orphanStatus != "failed" {
+		t.Fatalf("expected orphaned run (schedule_id=NULL with schedule.dispatched audit) marked failed, got %s", orphanStatus)
+	}
+	_ = svc.Delete(context.Background(), verifiedAssetID.String(), newSched.ID.String(), userID, "127.0.0.1")
 }

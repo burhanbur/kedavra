@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/bmafazi/kedavra/apps/api/internal/config"
@@ -15,8 +16,12 @@ import (
 )
 
 const (
-	Name   = "kedavra"
-	AIName = "kedavra_ai"
+	Name               = "kedavra"
+	AIName             = "kedavra_ai"
+	scheduledIDPrefix  = "schedule-scan:"
+	legacyScanTaskType = "scan:run"
+	legacyScanPageSize = 100
+	legacyScanMaxPages = 10
 )
 
 type enqueuer interface {
@@ -71,8 +76,82 @@ func (c *Client) DispatchWithID(ctx context.Context, taskType, taskID string, pa
 	return info.ID, nil
 }
 
+func taskPayloadMatchesScanRunID(taskType string, payload []byte, runID string) bool {
+	if taskType != legacyScanTaskType || runID == "" || len(payload) == 0 {
+		return false
+	}
+	var body struct {
+		ScanRunID string `json:"scan_run_id"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		return false
+	}
+	return strings.TrimSpace(body.ScanRunID) == runID
+}
+
+func findLegacyScanRunTask(inspector *asynq.Inspector, queueName, runID string) (bool, error) {
+	listFns := []func(string, ...asynq.ListOption) ([]*asynq.TaskInfo, error){
+		inspector.ListPendingTasks,
+		inspector.ListActiveTasks,
+		inspector.ListScheduledTasks,
+		inspector.ListRetryTasks,
+	}
+	for _, listFn := range listFns {
+		for page := 1; page <= legacyScanMaxPages; page++ {
+			items, err := listFn(queueName, asynq.PageSize(legacyScanPageSize), asynq.Page(page))
+			if err != nil {
+				if errors.Is(err, asynq.ErrQueueNotFound) {
+					break
+				}
+				return false, fmt.Errorf("list legacy tasks: %w", err)
+			}
+			for _, item := range items {
+				if taskPayloadMatchesScanRunID(item.Type, item.Payload, runID) {
+					return true, nil
+				}
+			}
+			if len(items) < legacyScanPageSize {
+				break
+			}
+			if page == legacyScanMaxPages {
+				// Fail-safe: queue exceeds bounded legacy scan cap; do not claim task is absent.
+				return false, fmt.Errorf("legacy task scan cap reached for queue %s", queueName)
+			}
+		}
+	}
+	groups, err := inspector.Groups(queueName)
+	if err != nil && !errors.Is(err, asynq.ErrQueueNotFound) {
+		return false, fmt.Errorf("list queue groups: %w", err)
+	}
+	for _, g := range groups {
+		for page := 1; page <= legacyScanMaxPages; page++ {
+			items, lErr := inspector.ListAggregatingTasks(queueName, g.Group, asynq.PageSize(legacyScanPageSize), asynq.Page(page))
+			if lErr != nil {
+				if errors.Is(lErr, asynq.ErrQueueNotFound) {
+					break
+				}
+				return false, fmt.Errorf("list aggregating legacy tasks: %w", lErr)
+			}
+			for _, item := range items {
+				if taskPayloadMatchesScanRunID(item.Type, item.Payload, runID) {
+					return true, nil
+				}
+			}
+			if len(items) < legacyScanPageSize {
+				break
+			}
+			if page == legacyScanMaxPages {
+				return false, fmt.Errorf("legacy aggregating task scan cap reached for queue %s group %s", queueName, g.Group)
+			}
+		}
+	}
+	return false, nil
+}
+
 // HasTask checks whether a task with taskID is still pending, active, scheduled, retrying,
-// or aggregating in queueName. Returns (false, nil) only when the task is definitively absent
+// or aggregating in queueName. For deterministic scheduled scan IDs ("schedule-scan:<runID>"),
+// it also performs a bounded fail-safe scan for legacy pre-upgrade scan:run jobs carrying
+// the matching scan_run_id payload. Returns (false, nil) only when the job is definitively absent
 // or already in a terminal queue state (archived/completed).
 func (c *Client) HasTask(_ context.Context, queueName, taskID string) (bool, error) {
 	if !c.hasRedis {
@@ -88,18 +167,26 @@ func (c *Client) HasTask(_ context.Context, queueName, taskID string) (bool, err
 	defer func() { _ = inspector.Close() }()
 
 	info, err := inspector.GetTaskInfo(queueName, taskID)
-	if err != nil {
-		if errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound) {
+	if err == nil {
+		switch info.State {
+		case asynq.TaskStatePending, asynq.TaskStateActive, asynq.TaskStateScheduled, asynq.TaskStateRetry, asynq.TaskStateAggregating:
+			return true, nil
+		default:
 			return false, nil
 		}
+	}
+	if !errors.Is(err, asynq.ErrTaskNotFound) && !errors.Is(err, asynq.ErrQueueNotFound) {
 		return false, fmt.Errorf("inspect task %s: %w", taskID, err)
 	}
-	switch info.State {
-	case asynq.TaskStatePending, asynq.TaskStateActive, asynq.TaskStateScheduled, asynq.TaskStateRetry, asynq.TaskStateAggregating:
-		return true, nil
-	default:
-		return false, nil
+	// Legacy upgrade check: if deterministic TaskID is absent, check live scan:run payloads.
+	if strings.HasPrefix(taskID, scheduledIDPrefix) {
+		runID := strings.TrimPrefix(taskID, scheduledIDPrefix)
+		if errors.Is(err, asynq.ErrQueueNotFound) {
+			return false, nil
+		}
+		return findLegacyScanRunTask(inspector, queueName, runID)
 	}
+	return false, nil
 }
 
 // DispatchTo enqueues a JSON job to a specific queue with a bounded execution timeout.

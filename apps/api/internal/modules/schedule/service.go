@@ -387,7 +387,9 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 				}
 			}
 
-			// Only inspect aged queued runs OWNED BY the scheduler (schedule_id IS NOT NULL).
+			// Only inspect aged queued runs OWNED BY the scheduler:
+			// either schedule_id IS NOT NULL, or audit_logs records action='schedule.dispatched'
+			// (covers runs whose schedule was later deleted with ON DELETE SET NULL).
 			// Manual runs and legitimate jobs still present in the queue are never modified.
 			if s.inspector != nil {
 				staleAfter := s.staleQueuedAfter
@@ -397,14 +399,22 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 				staleCutoff := utcNow.Add(-staleAfter)
 				var agedRunIDs []uuid.UUID
 				if txErr := tx.Raw(`
-					SELECT id
-					FROM scan_runs
-					WHERE asset_id = ?
-					  AND schedule_id IS NOT NULL
-					  AND status = 'queued'::scan_run_status
-					  AND started_at IS NULL
-					  AND created_at <= ?
-					ORDER BY created_at ASC
+					SELECT sr.id
+					FROM scan_runs sr
+					WHERE sr.asset_id = ?
+					  AND sr.status = 'queued'::scan_run_status
+					  AND sr.started_at IS NULL
+					  AND sr.created_at <= ?
+					  AND (
+					      sr.schedule_id IS NOT NULL
+					      OR EXISTS (
+					          SELECT 1 FROM audit_logs al
+					          WHERE al.resource_type = 'scan_run'
+					            AND al.resource_id = sr.id
+					            AND al.action = 'schedule.dispatched'
+					      )
+					  )
+					ORDER BY sr.created_at ASC
 				`, sched.AssetID, staleCutoff).Scan(&agedRunIDs).Error; txErr != nil {
 					return txErr
 				}
@@ -415,7 +425,7 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 						continue
 					}
 					if exists {
-						// Job is still legitimately queued/active in Asynq; keep run intact.
+						// Job is still legitimately queued/active in Asynq (deterministic or legacy ID); keep run intact.
 						continue
 					}
 					recoverRes := tx.Exec(`
@@ -424,9 +434,17 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 						    error_message = 'Job scan terjadwal tidak ditemukan di antrean worker.',
 						    finished_at = ?
 						WHERE id = ?
-						  AND schedule_id IS NOT NULL
 						  AND status = 'queued'::scan_run_status
 						  AND started_at IS NULL
+						  AND (
+						      schedule_id IS NOT NULL
+						      OR EXISTS (
+						          SELECT 1 FROM audit_logs al
+						          WHERE al.resource_type = 'scan_run'
+						            AND al.resource_id = scan_runs.id
+						            AND al.action = 'schedule.dispatched'
+						      )
+						  )
 					`, utcNow, agedID)
 					if recoverRes.Error != nil {
 						return recoverRes.Error
