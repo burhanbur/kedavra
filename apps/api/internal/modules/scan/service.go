@@ -345,6 +345,7 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 	var gbHeaderName, gbHeaderValue string
 	var gbExpiresAt time.Time
 	var gbSecrets []string
+	var gbBoundOrigin string
 	if run.Mode == "grey_box" {
 		if transportErr := ValidateGreyBoxTransport(asset, s.policy); transportErr != nil {
 			s.markFailedDetached(ctx, run.ID, transportErr.Error())
@@ -363,6 +364,9 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 			return fmt.Errorf("greybox auth resolution failed: %w", asynq.SkipRetry)
 		}
 		gbSecrets = extractSecretCandidates(gbHeaderValue)
+		if parsedTarget, uerr := url.Parse(strings.TrimSpace(asset.BaseURL)); uerr == nil {
+			gbBoundOrigin = canonicalScanOrigin(parsedTarget)
+		}
 	}
 
 	keywordRules, kwErr := s.repo.ListActiveKeywordRules(ctx)
@@ -424,7 +428,7 @@ func (s *Service) Execute(ctx context.Context, runID uuid.UUID) error {
 		checkCtx, cancel := context.WithTimeout(ctx, checkTimeout)
 		checkCtx = safefetch.WithRedirectPolicy(checkCtx, safefetch.RedirectPolicy{SameOriginOnly: true})
 		if gbHeaderName != "" && gbHeaderValue != "" {
-			checkCtx = safefetch.WithSameOriginAuthHeader(checkCtx, gbHeaderName, gbHeaderValue)
+			checkCtx = safefetch.WithSameOriginAuthHeader(checkCtx, gbHeaderName, gbHeaderValue, gbBoundOrigin)
 		}
 		res := chk.Run(checkCtx, CheckInput{
 			Asset:             asset,
@@ -798,4 +802,23 @@ func redactCheckResultSecrets(res CheckResult, secrets []string) CheckResult {
 		f.EvidenceRedacted = redactSecretBytes(f.EvidenceRedacted, secrets)
 	}
 	return res
+}
+
+func canonicalScanOrigin(u *url.URL) string {
+	if u == nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
 }

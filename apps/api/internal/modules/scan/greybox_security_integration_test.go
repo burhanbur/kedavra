@@ -169,6 +169,7 @@ func TestGreyBoxSecurityBlockersIntegration(t *testing.T) {
 		tlsAssetID, tlsSrv.URL, parsedTLS.Hostname(), userID).Error; err != nil {
 		t.Fatalf("seed tls lab asset: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Exec("UPDATE assets SET deleted_at = NOW() WHERE id = ?", tlsAssetID) })
 	tlsProfile, err := gbSvc.Create(ctx, tlsAssetID.String(), greybox.CreateProfileInput{
 		Name: "TLS Cookie Synth", AuthType: greybox.AuthTypeCookie, Secret: cookieHeader, ExpiresAt: future,
 	}, userID, "127.0.0.1")
@@ -261,5 +262,150 @@ func TestGreyBoxSecurityBlockersIntegration(t *testing.T) {
 	}
 	if secondCheck.runs != 0 {
 		t.Fatalf("second check must NOT run after profile expires mid-scan, ran %d times", secondCheck.runs)
+	}
+}
+
+func TestGreyBoxOriginMismatchAndCookieNameRedactionIntegration(t *testing.T) {
+	db := openIntegrationPostgres(t)
+	ctx := context.Background()
+
+	cipher, err := platformcrypto.NewCipher(strings.Repeat("h", 32))
+	if err != nil {
+		t.Fatalf("NewCipher failed: %v", err)
+	}
+	auditSvc := auditlog.NewService(auditlog.NewRepository(db))
+	gbSvc := greybox.NewService(greybox.NewRepository(db), auditSvc, cipher)
+
+	userID := uuid.New()
+	if err := db.Exec(`INSERT INTO users (id, name, username, email, password_hash, is_active) VALUES (?, 'GBR3', ?, ?, 'hash', true)`,
+		userID, "gbr3_"+userID.String()[:8], "gbr3_"+userID.String()[:8]+"@example.test").Error; err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+
+	// Blocker 1: safefetch refuses to attach grey-box auth header when actual request URL origin != bound_origin.
+	mismatchHits := 0
+	mismatchTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mismatchHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mismatchTLS.Close()
+	parsedMismatch, _ := url.Parse(mismatchTLS.URL)
+	mismatchPool := x509.NewCertPool()
+	mismatchPool.AddCert(mismatchTLS.Certificate())
+	mismatchClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout: 5 * time.Second, MaxBodyBytes: 64 * 1024, MaxRedirects: 2,
+		AllowLabTargets: true, LabAllowedHosts: []string{parsedMismatch.Host}, Environment: "test",
+		TLSRootCAs: mismatchPool,
+	})
+	if err != nil {
+		t.Fatalf("NewClient mismatch failed: %v", err)
+	}
+	badCtx := safefetch.WithSameOriginAuthHeader(ctx, "Authorization", "Bearer SYNTH_NEVER_SENT_999", "https://different-origin.example.test")
+	if _, err := mismatchClient.Get(badCtx, mismatchTLS.URL); !errors.Is(err, safefetch.ErrBlockedTarget) {
+		t.Fatalf("expected ErrBlockedTarget on origin mismatch, got %v", err)
+	}
+	if mismatchHits != 0 {
+		t.Fatalf("mismatched TLS fixture must receive 0 requests, got %d", mismatchHits)
+	}
+
+	// Also verify snapshot scan_run target_url != asset/profile bound_origin fails without sending credentials!
+	mismatchAssetID := uuid.New()
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Bound Asset', 'https://bound.example.test', 'bound.example.test', 'lab', 'laravel', 'nginx', 'low', 'verified', ?)`,
+		mismatchAssetID, userID).Error; err != nil {
+		t.Fatalf("seed bound asset: %v", err)
+	}
+	future := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	boundProfile, err := gbSvc.Create(ctx, mismatchAssetID.String(), greybox.CreateProfileInput{
+		Name: "Bound Prof", AuthType: greybox.AuthTypeBearerToken, Secret: "SYNTH_BOUND_SECRET_777", ExpiresAt: future,
+	}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("create bound profile: %v", err)
+	}
+	snapRunID := uuid.New()
+	if err := db.Exec(`INSERT INTO scan_runs (id, asset_id, mode, profile, status, target_url, created_by) VALUES (?, ?, 'grey_box', 'safe', 'queued', ?, ?)`,
+		snapRunID, mismatchAssetID, mismatchTLS.URL, userID).Error; err != nil {
+		t.Fatalf("seed snapshot mismatch run: %v", err)
+	}
+	disp := &fakeDispatcher{}
+	snapSvc := NewService(NewRepository(db), auditSvc, disp, mismatchClient, []ScannerCheck{CookieFlagsCheck{}}, ScanPolicy{Environment: "test", AllowLabTargets: true, LabAllowedHosts: []string{parsedMismatch.Host}}, nil).WithGreyBoxResolver(gbSvc)
+	snapJob, _ := json.Marshal(JobPayload{ScanRunID: snapRunID.String(), AuthProfileID: boundProfile.ID.String()})
+	_ = snapSvc.WorkerHandler()(ctx, asynq.NewTask(TaskScanRun, snapJob))
+	if mismatchHits != 0 {
+		t.Fatalf("snapshot mismatch must NOT send grey-box credential to TLS fixture, hits=%d", mismatchHits)
+	}
+
+	// Blocker 2: grey_box CookieFlagsCheck MUST NOT store response cookie names or truncated credential chunks!
+	longCredCookieName := "SYNTH_LONG_CRED_COOKIE_NAME_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+	cookieTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Set-Cookie", longCredCookieName+"=SYNTH_LONG_COOKIE_VAL_999999; Path=/")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cookieTLS.Close()
+	parsedCookie, _ := url.Parse(cookieTLS.URL)
+	cookiePool := x509.NewCertPool()
+	cookiePool.AddCert(cookieTLS.Certificate())
+	cookieClient, err := safefetch.NewClient(safefetch.Config{
+		Timeout: 5 * time.Second, MaxBodyBytes: 64 * 1024, MaxRedirects: 2,
+		AllowLabTargets: true, LabAllowedHosts: []string{parsedCookie.Host}, Environment: "test",
+		TLSRootCAs: cookiePool,
+	})
+	if err != nil {
+		t.Fatalf("NewClient cookieTLS failed: %v", err)
+	}
+
+	cookieAssetID := uuid.New()
+	if err := db.Exec(`INSERT INTO assets (id, name, base_url, hostname, environment, app_stack, proxy_type, criticality, verification_status, owner_id)
+		VALUES (?, 'Cookie TLS Asset', ?, ?, 'lab', 'laravel', 'nginx', 'low', 'verified', ?)`,
+		cookieAssetID, cookieTLS.URL, parsedCookie.Hostname(), userID).Error; err != nil {
+		t.Fatalf("seed cookie asset: %v", err)
+	}
+	cookieProf, err := gbSvc.Create(ctx, cookieAssetID.String(), greybox.CreateProfileInput{
+		Name: "Cookie Prof", AuthType: greybox.AuthTypeBearerToken, Secret: "SYNTH_BEARER_FOR_COOKIE_TEST", ExpiresAt: future,
+	}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("create cookie profile: %v", err)
+	}
+	cookieSvc := NewService(NewRepository(db), auditSvc, disp, cookieClient, []ScannerCheck{CookieFlagsCheck{}}, ScanPolicy{Environment: "test", AllowLabTargets: true, LabAllowedHosts: []string{parsedCookie.Host}}, nil).WithGreyBoxResolver(gbSvc)
+	cookieProfStr := cookieProf.ID.String()
+	cRun, err := cookieSvc.Trigger(ctx, cookieAssetID.String(), TriggerScanRequest{Profile: ProfileSafe, Mode: "grey_box", AuthProfileID: &cookieProfStr}, userID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("Trigger cookie TLS scan failed: %v", err)
+	}
+	cJob, _ := json.Marshal(JobPayload{ScanRunID: cRun.ID.String(), AuthProfileID: cookieProf.ID.String()})
+	if err := cookieSvc.WorkerHandler()(ctx, asynq.NewTask(TaskScanRun, cJob)); err != nil {
+		t.Fatalf("Worker cookie TLS scan failed: %v", err)
+	}
+
+	var allDBText string
+	_ = db.Raw(`
+		SELECT COALESCE(string_agg(title || ' ' || summary_plain || ' ' || COALESCE(affected_url,''), ' '), '')
+		FROM findings WHERE asset_id = ?`, cookieAssetID).Scan(&allDBText)
+	var allOccText string
+	_ = db.Raw(`SELECT COALESCE(string_agg(evidence_redacted::text, ' '), '') FROM finding_occurrences WHERE scan_run_id = ?`, cRun.ID).Scan(&allOccText)
+	var allCheckText string
+	_ = db.Raw(`SELECT COALESCE(string_agg(COALESCE(summary,'') || ' ' || details::text, ' '), '') FROM scan_checks WHERE scan_run_id = ?`, cRun.ID).Scan(&allCheckText)
+
+	apiApp := fiber.New()
+	RegisterRoutes(apiApp.Group("/api/v1"), NewHandler(cookieSvc, sharedvalidation.New()), func(c *fiber.Ctx) error { return c.Next() }, func(string) fiber.Handler { return func(c *fiber.Ctx) error { return c.Next() } })
+	scanResp, _ := apiApp.Test(httptest.NewRequest(http.MethodGet, "/api/v1/scans/"+cRun.ID.String(), nil))
+	scanAPIBytes, _ := io.ReadAll(scanResp.Body)
+	findingsResp, _ := apiApp.Test(httptest.NewRequest(http.MethodGet, "/api/v1/findings?asset_id="+cookieAssetID.String(), nil))
+	findingsAPIBytes, _ := io.ReadAll(findingsResp.Body)
+
+	combined := allDBText + " " + allOccText + " " + allCheckText + " " + string(scanAPIBytes) + " " + string(findingsAPIBytes)
+	for _, forbidden := range []string{
+		"cookie_name",
+		longCredCookieName,
+		longCredCookieName[:16],
+		longCredCookieName[len(longCredCookieName)-16:],
+		"SYNTH_LONG_COOKIE_VAL",
+	} {
+		if strings.Contains(combined, forbidden) {
+			t.Fatalf("cookie name/chunk %q leaked in grey_box DB or API: %s", forbidden, combined)
+		}
+	}
+	if !strings.Contains(allOccText, "cookie_ref") || !strings.Contains(allOccText, "sha256:") || !strings.Contains(allOccText, "missing_flag") {
+		t.Fatalf("expected non-identifying cookie_ref and missing_flag in occurrence evidence, got %s", allOccText)
 	}
 }

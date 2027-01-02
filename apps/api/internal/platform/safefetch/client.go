@@ -95,17 +95,49 @@ func WithRedirectPolicy(ctx context.Context, policy RedirectPolicy) context.Cont
 type authHeaderContextKey struct{}
 
 type authHeader struct {
-	name  string
-	value string
+	name        string
+	value       string
+	boundOrigin string
 }
 
-// WithSameOriginAuthHeader attaches a single authenticated header for the initial
-// same-origin request only. Redirects that leave the initial origin strip it.
-func WithSameOriginAuthHeader(ctx context.Context, name, value string) context.Context {
+// canonicalOriginURL returns lowercase scheme://host[:non-default-port].
+func canonicalOriginURL(u *url.URL) string {
+	if u == nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
+}
+
+// WithSameOriginAuthHeader attaches a single authenticated header ONLY when the
+// actual request URL uses HTTPS and matches boundOrigin. Redirects leaving origin strip it.
+func WithSameOriginAuthHeader(ctx context.Context, name, value, boundOrigin string) context.Context {
 	if strings.TrimSpace(name) == "" || value == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, authHeaderContextKey{}, authHeader{name: strings.TrimSpace(name), value: value})
+	normOrigin := ""
+	if parsed, err := url.Parse(strings.TrimSpace(boundOrigin)); err == nil {
+		normOrigin = canonicalOriginURL(parsed)
+	}
+	return context.WithValue(ctx, authHeaderContextKey{}, authHeader{
+		name:        strings.TrimSpace(name),
+		value:       value,
+		boundOrigin: normOrigin,
+	})
 }
 
 type remoteIPHolder struct {
@@ -312,6 +344,10 @@ func (c *Client) Do(ctx context.Context, req *http.Request) (*Response, error) {
 		clone.Header.Set("User-Agent", c.userAgent)
 	}
 	if ah, ok := ctx.Value(authHeaderContextKey{}).(authHeader); ok && ah.name != "" && ah.value != "" {
+		reqOrigin := canonicalOriginURL(parsed)
+		if ah.boundOrigin == "" || !strings.EqualFold(parsed.Scheme, "https") || reqOrigin != ah.boundOrigin {
+			return nil, fmt.Errorf("%w: grey-box auth origin mismatch", ErrBlockedTarget)
+		}
 		clone.Header.Set(ah.name, ah.value)
 	}
 

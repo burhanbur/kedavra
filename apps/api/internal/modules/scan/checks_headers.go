@@ -2,6 +2,9 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
@@ -143,11 +146,27 @@ func (CookieFlagsCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 		return CheckResult{Status: CheckStatusPassed, Summary: "Tidak ada header Set-Cookie pada halaman utama.", Details: marshalJSON(map[string]any{"cookies_checked": 0}), ResolvedIP: resp.RemoteIP}
 	}
 
+	isGreyBox := input.ScanRun.Mode == "grey_box"
 	var findings []FindingCandidate
-	for _, raw := range setCookies {
+	for idx, raw := range setCookies {
 		name := redactCookieName(raw)
 		if name == "" {
 			continue
+		}
+		displayLabel := name
+		locKey := name
+		buildEvidence := func(flag string) json.RawMessage {
+			if isGreyBox {
+				sum := sha256.Sum256([]byte(name))
+				ref := "sha256:" + hex.EncodeToString(sum[:6])
+				return marshalJSON(map[string]any{"cookie_ref": ref, "missing_flag": flag})
+			}
+			return marshalJSON(map[string]any{"cookie_name": name, "missing_flag": flag})
+		}
+		if isGreyBox {
+			sum := sha256.Sum256([]byte(name))
+			displayLabel = fmt.Sprintf("#%d", idx+1)
+			locKey = "sha256:" + hex.EncodeToString(sum[:6])
 		}
 		lower := strings.ToLower(raw)
 		hasSecure := hasCookieAttr(lower, "secure")
@@ -159,15 +178,15 @@ func (CookieFlagsCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 				RuleCode:         "COOKIE_MISSING_SECURE",
 				Category:         "auth",
 				Severity:         SeverityMedium,
-				Title:            fmt.Sprintf("Cookie %s belum memakai flag Secure", name),
+				Title:            fmt.Sprintf("Cookie %s belum memakai flag Secure", displayLabel),
 				SummaryPlain:     "Cookie dapat dikirim lewat koneksi HTTP biasa.",
 				ImpactPlain:      "Berisiko bocor jika pengguna pernah mengakses halaman tanpa HTTPS.",
 				RemediationSteps: "Aktifkan atribut Secure pada konfigurasi session/cookie (mis. SESSION_SECURE_COOKIE=true di Laravel).",
 				OWASPCategory:    strPtr("A04:2025"),
 				CWEID:            strPtr("CWE-614"),
 				AffectedURL:      strPtr(target),
-				Location:         "cookie:" + name + ":secure",
-				EvidenceRedacted: marshalJSON(map[string]any{"cookie_name": name, "missing_flag": "Secure"}),
+				Location:         "cookie:" + locKey + ":secure",
+				EvidenceRedacted: buildEvidence("Secure"),
 			})
 		}
 		if !hasHTTPOnly {
@@ -175,15 +194,15 @@ func (CookieFlagsCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 				RuleCode:         "COOKIE_MISSING_HTTPONLY",
 				Category:         "auth",
 				Severity:         SeverityMedium,
-				Title:            fmt.Sprintf("Cookie %s belum memakai flag HttpOnly", name),
+				Title:            fmt.Sprintf("Cookie %s belum memakai flag HttpOnly", displayLabel),
 				SummaryPlain:     "Cookie dapat dibaca langsung oleh JavaScript di browser.",
 				ImpactPlain:      "Jika terjadi celah XSS, cookie sesi dapat dicuri.",
 				RemediationSteps: "Aktifkan atribut HttpOnly pada cookie autentikasi/sesi.",
 				OWASPCategory:    strPtr("A07:2025"),
 				CWEID:            strPtr("CWE-1004"),
 				AffectedURL:      strPtr(target),
-				Location:         "cookie:" + name + ":httponly",
-				EvidenceRedacted: marshalJSON(map[string]any{"cookie_name": name, "missing_flag": "HttpOnly"}),
+				Location:         "cookie:" + locKey + ":httponly",
+				EvidenceRedacted: buildEvidence("HttpOnly"),
 			})
 		}
 		if !hasSameSite {
@@ -191,15 +210,15 @@ func (CookieFlagsCheck) Run(ctx context.Context, input CheckInput) CheckResult {
 				RuleCode:         "COOKIE_MISSING_SAMESITE",
 				Category:         "auth",
 				Severity:         SeverityLow,
-				Title:            fmt.Sprintf("Cookie %s belum memakai flag SameSite", name),
+				Title:            fmt.Sprintf("Cookie %s belum memakai flag SameSite", displayLabel),
 				SummaryPlain:     "Atribut SameSite belum diatur eksplisit pada cookie.",
 				ImpactPlain:      "Perlindungan terhadap serangan Cross-Site Request Forgery (CSRF) melemah.",
 				RemediationSteps: "Atur SameSite=Lax atau SameSite=Strict pada cookie sesi.",
 				OWASPCategory:    strPtr("A07:2025"),
 				CWEID:            strPtr("CWE-1275"),
 				AffectedURL:      strPtr(target),
-				Location:         "cookie:" + name + ":samesite",
-				EvidenceRedacted: marshalJSON(map[string]any{"cookie_name": name, "missing_flag": "SameSite"}),
+				Location:         "cookie:" + locKey + ":samesite",
+				EvidenceRedacted: buildEvidence("SameSite"),
 			})
 		}
 	}
