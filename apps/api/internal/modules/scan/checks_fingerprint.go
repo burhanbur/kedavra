@@ -126,9 +126,11 @@ func (TechFingerprintCheck) Run(ctx context.Context, input CheckInput) CheckResu
 	}
 }
 
+const maxVersionLength = 80
+
 func sanitizeVersion(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || !versionTokenPattern.MatchString(trimmed) {
+	if trimmed == "" || len(trimmed) > maxVersionLength || !versionTokenPattern.MatchString(trimmed) {
 		return ""
 	}
 	return trimmed

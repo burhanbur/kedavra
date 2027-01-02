@@ -2,6 +2,7 @@ package scan
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -84,5 +85,15 @@ func TestDetectTechnologiesFromResponseAndEOL(t *testing.T) {
 	}
 	if isEOL, _ := EvaluateStackEOL("PHP", "8.3.15"); isEOL {
 		t.Fatal("expected PHP 8.3.15 to be supported (not EOL)")
+	}
+
+	// Overlong numeric version (> 80 chars) must be cleared while keeping the detected technology.
+	overlong := "1." + strings.Repeat("9", 90)
+	if sanitizeVersion(overlong) != "" {
+		t.Fatal("sanitizeVersion must drop numeric version > 80 chars")
+	}
+	overFound := DetectTechnologiesFromResponse(http.Header{"Server": []string{"nginx/" + overlong}}, nil)
+	if len(overFound) != 1 || overFound[0].Name != "Nginx" || overFound[0].Version != "" {
+		t.Fatalf("expected Nginx with empty version for >80 char input, got %+v", overFound)
 	}
 }

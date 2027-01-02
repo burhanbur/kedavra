@@ -128,4 +128,17 @@ func TestTechFingerprintPersistenceAndAPIIntegration(t *testing.T) {
 	if !after.FirstSeen.Equal(firstSeen1) || !after.LastSeen.Equal(origLast) {
 		t.Fatalf("out-of-order upsert mutated timestamps: got %+v, want first=%v last=%v", after, firstSeen1, origLast)
 	}
+
+	// Overlong numeric version (> 80 chars) must still persist the technology with empty version.
+	overDetected := DetectTechnologiesFromResponse(http.Header{"Server": []string{"apache/2." + strings.Repeat("8", 90)}}, nil)
+	if err := repo.UpsertAssetTechnologies(ctx, assetID, overDetected, time.Now().UTC()); err != nil {
+		t.Fatalf("overlong version upsert failed: %v", err)
+	}
+	var apVer string
+	var apCnt int64
+	_ = db.Raw(`SELECT count(*)::bigint FROM asset_technologies WHERE asset_id = ? AND name = 'Apache'`, assetID).Scan(&apCnt)
+	_ = db.Raw(`SELECT version FROM asset_technologies WHERE asset_id = ? AND name = 'Apache'`, assetID).Scan(&apVer)
+	if apCnt != 1 || apVer != "" {
+		t.Fatalf("expected Apache saved with empty version, got cnt=%d ver=%q", apCnt, apVer)
+	}
 }
