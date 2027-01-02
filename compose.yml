@@ -1,26 +1,44 @@
 services:
-  postgres:
-    image: postgres:17-alpine
+  api:
+    build: ./apps/api
+    env_file: ./apps/api/.env
     environment:
-      POSTGRES_DB: ${DB_NAME:-kedavra}
-      POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8080"
+      DB_HOST: ${KEDAVRA_DB_HOST:-host.docker.internal}
+      REDIS_ADDR: redis:6379
+      CORS_ALLOWED_ORIGINS: http://localhost:${KEDAVRA_WEB_PORT:-5173}
     ports:
-      - "${DB_PORT:-5432}:5432"
+      - "127.0.0.1:${KEDAVRA_API_PORT:-8080}:8080"
     volumes:
-      - kedavra_postgres:/var/lib/postgresql/data
+      - kedavra_storage:/app/storage
+    depends_on:
+      redis:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-kedavra}"]
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        VITE_API_BASE_URL: http://localhost:${KEDAVRA_API_PORT:-8080}/api/v1
+    ports:
+      - "127.0.0.1:${KEDAVRA_WEB_PORT:-5173}:80"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   redis:
     image: redis:8-alpine
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - kedavra_redis:/data
     healthcheck:
@@ -54,5 +72,5 @@ services:
     restart: "no"
 
 volumes:
-  kedavra_postgres:
   kedavra_redis:
+  kedavra_storage:

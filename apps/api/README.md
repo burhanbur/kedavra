@@ -42,9 +42,7 @@ Pekerjaan berikutnya mencakup perluasan integration test lintas endpoint dan dep
 
 2. Ganti `JWT_SIGNING_KEY` dengan secret acak minimal 32 karakter. Jangan commit `.env`.
 
-3. Jalankan PostgreSQL dan Redis lokal, atau gunakan:
-
-   `make compose-up`
+3. Siapkan PostgreSQL yang sudah dimigrasi dan isi konfigurasi `DB_*`. Jalankan Redis lokal atau gunakan `make compose-up` dari `apps/api/` untuk menjalankan Redis saja. Untuk menjalankan API dan web di Docker, ikuti [quickstart monorepo](../../README.md#quickstart--docker-desktop--wsl-2).
 
 4. Unduh dependency:
 

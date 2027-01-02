@@ -2,6 +2,9 @@
 
 Dokumen hidup untuk mencatat setiap perubahan arah, ide baru, keputusan arsitektur, dan pembaruan setup agar `docs/` selalu menjadi **Single Source of Truth**.
 
+## 2027-01-02 — Quickstart Docker Compose di WSL
+- Compose root menjalankan API, web, dan Redis tanpa membuat PostgreSQL. Docker Desktop mengakses database yang sudah ada lewat `host.docker.internal` secara default; migrasi dan bootstrap admin tetap eksplisit. Port aplikasi dan Redis dipublikasikan hanya ke loopback.
+
 ## 2027-01-01 — Setup Awal, DBML ERD, Ollama, OWASP 2025 & White/Grey-Box Suite
 - **Prompt Reviewer Otomatis**: Setiap tiket yang pindah ke `Review` wajib disertai prompt review siap copy-paste untuk ChatGPT 6.2-Sol (dicatat di `AGENTS.md`).
 - **Protokol Review Two-Agent**: Ditambahkan `docs/AI_REVIEW_PROTOCOL.md` & tautan di `AGENTS.md` (prinsip anti over-engineering/perfeksionisme, klasifikasi `[BLOCKER]`/`[FOLLOW-UP]`/`[NIT]`, batas 3 putaran revisi, pakem per modul backend/frontend, dan template prompt ping-pong siap copas).

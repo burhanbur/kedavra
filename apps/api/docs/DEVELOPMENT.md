@@ -667,8 +667,10 @@ Nilai production tidak boleh mengandalkan default development. Secret production
 | `make test-unit` | Menjalankan test di bawah `internal/` dengan aturan opt-in yang sama |
 | `make test-integration` | Menargetkan test bernama `Integration`; service eksternal tetap membutuhkan opt-in eksplisit |
 | `make tidy` | Merapikan dependency module |
-| `make compose-up` | Menjalankan PostgreSQL dan Redis development |
-| `make compose-down` | Menghentikan container tanpa menghapus volume |
+| `make compose-up` | Menjalankan Redis untuk API native; PostgreSQL disiapkan terpisah |
+| `make compose-down` | Menghentikan Redis tanpa menghapus volume |
+
+Target di atas dijalankan dari `apps/api/`. Untuk menyalakan API, web, dan Redis bersama di Docker, jalankan `docker compose up -d --build` dari root monorepo. Database eksternal harus sudah tersedia dan dimigrasi; stack tidak membuat atau memigrasikan database otomatis.
 
 Migration tooling dan validasi OpenAPI belum memiliki target Make. Jangan mengasumsikan target tersedia hanya karena direncanakan.
 

@@ -40,7 +40,7 @@ tidy:
 ROOT_COMPOSE := docker compose -f ../../compose.yml --project-directory ../..
 
 compose-up:
-	$(ROOT_COMPOSE) up -d postgres redis
+	$(ROOT_COMPOSE) up -d redis
 
 compose-down:
-	$(ROOT_COMPOSE) down
+	$(ROOT_COMPOSE) stop redis

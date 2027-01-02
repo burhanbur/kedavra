@@ -28,30 +28,28 @@ kedavra/
 │   ├── adr/                 # Architecture Decision Records
 │   └── openapi/             # Kontrak API OpenAPI
 ├── lab/                     # Dummy vulnerable web target lokal untuk testing aman (Phase 2)
-├── compose.yml              # PostgreSQL 17 & Redis 8 untuk development
+├── compose.yml              # API, web & Redis; PostgreSQL eksternal
 ├── Makefile                 # Perintah terpadu monorepo
 └── AGENTS.md                # Pedoman kerja AI & reviewer
 ```
 
-## Quickstart
+## Quickstart — Docker Desktop + WSL 2
 
-Pastikan Go `1.26.7`, Node `24.x` (dikelola via `mise`), dan Docker tersedia.
+Aktifkan integrasi distro WSL di Docker Desktop. Jalankan perintah dari root repo di WSL:
 
 ```bash
-# 1. Jalankan PostgreSQL & Redis
-make compose-up
-
-# 2. Siapkan .env & dependency (sesuaikan apps/api/.env dengan DB_NAME=kedavra)
-make setup
-
-# 3. Jalankan migrasi & bootstrap admin di apps/api
-# (lihat apps/api/docs/DEVELOPMENT.md untuk detail)
-
-# 4. Jalankan API, Worker, dan Frontend di terminal terpisah
-make api-run
-make api-worker
-make web-dev
+docker compose up -d --build
 ```
+
+Perintah ini menjalankan API, web, dan Redis. PostgreSQL **tidak** dibuat oleh Compose. Sebelum run pertama, siapkan `apps/api/.env` dari `.env.example` jika belum ada, isi `JWT_SIGNING_KEY` acak minimal 32 karakter, dan sesuaikan `DB_PORT`, `DB_NAME`, `DB_USER`, serta `DB_PASSWORD` dengan database eksternal yang sudah dimigrasi. Secara default container menghubungi database via `host.docker.internal`; untuk host lain, atur `KEDAVRA_DB_HOST` di `.env` root.
+
+Buka [http://localhost:5173](http://localhost:5173) dari Windows. Readiness API: [http://localhost:8080/health/ready](http://localhost:8080/health/ready). Untuk cek container gunakan `docker compose ps`; untuk menghentikan stack tanpa menghapus volume, gunakan `docker compose down`.
+
+Jika belum punya akun admin, isi `BOOTSTRAP_ADMIN_*` di `apps/api/.env`, lalu jalankan `docker compose run --rm api bootstrap-admin` sekali. Jangan jalankan ulang kecuali ingin memperbarui password akun bootstrap.
+
+### Development tanpa container aplikasi
+
+Dengan Go `1.26.7` dan Node `22` atau lebih baru, jalankan `make setup` dan `docker compose up -d redis`, lalu `make api-run`, `make api-worker`, dan `make web-dev` di terminal terpisah. Jangan jalankan API/web native dan versi Docker sekaligus pada port yang sama. Worker terpisah diperlukan untuk job background dan tidak termasuk quickstart Compose.
 
 ## Alur SDLC
 

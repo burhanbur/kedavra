@@ -7,7 +7,7 @@ setup:
 	cd apps/web && npm ci
 
 compose-up:
-	docker compose up -d postgres redis
+	docker compose up -d --build
 
 compose-down:
 	docker compose down
