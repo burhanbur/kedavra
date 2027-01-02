@@ -92,7 +92,7 @@ Membangun platform keamanan web terpadu yang:
 - **White-Box Log Anomaly & Webshell Hunting**:
   - Unggah potongan **access log** (Nginx/Apache2/HAProxy) & **app log** (Laravel/CI3/Express) yang sudah di-redact di browser.
   - Deteksi indikasi webshell (`/uploads/*.php`, `/images/*.php`), pola SQLi/traversal/RCE, brute-force login, lonjakan 404/500, & bot spammer (plus rangkuman bahasa awam opsional via Ollama Qwen4 35B). File log mentah otomatis di-purge setelah analisis.
-- Integrasi **Nuclei** terisolasi (tanpa shell string, template terkurasi) untuk mode `standard`/`active` pada target `staging`/`lab` atau dengan approval tertulis.
+- Fondasi **Nuclei** terisolasi (tanpa shell string, katalog lokal terkurasi per profil, approval gate tertulis) untuk profil `standard`/`active`. Saat ini eksekusi runtime **sengaja dinonaktifkan** (`NUCLEI_ENABLED=false`) sampai isolasi jaringan egress fail-closed ditegakkan.
 - Kolaborasi temuan: komentar, upload bukti PoC/screenshot (validasi MIME/ukuran, storage lokal/S3).
 - Export laporan keamanan dalam format **Markdown, HTML, dan PDF** (ringkasan eksekutif untuk pimpinan, **matriks cakupan 10/10 OWASP Top 10:2025** yang jujur membedakan `Automated` vs `Manual Verified` vs `Not Checked`, opsi ringkasan AI Ollama, serta detail teknis untuk dev).
 - (Opsional lanjutan) Q&A perbaikan per temuan menggunakan Ollama lokal.

@@ -40,8 +40,8 @@ Pengecualian **hanya** untuk automated testing lokal:
 |---|---|---|
 | `passive` | Ya (wajib verified) | Ambil halaman utama & header saja, cek TLS, headers, cookies, judol/cloaking/baseline. |
 | `safe` | Ya (wajib verified) | `passive` + probe ringan non-destruktif (CORS, daftar path sensitif kecil dengan rate limit rendah, directory listing). |
-| `standard` | Staging / approved | `safe` + tech fingerprinting & template Nuclei aman (Phase 3). |
-| `active` | Hanya `staging`/`lab`/approval tertulis | Pengujian kerentanan aktif terkurasi (Phase 3). |
+| `standard` | Staging / approved | Fondasi `KEDAVR-17` siap namun **nonaktif di runtime** (`NUCLEI_ENABLED=false`) sampai isolasi jaringan egress fail-closed ditegakkan. |
+| `active` | Hanya `staging`/`lab`/approval tertulis | Fondasi `KEDAVR-17` siap namun **nonaktif di runtime** (`NUCLEI_ENABLED=false`) sampai isolasi jaringan egress fail-closed ditegakkan. |
 
 ## 4. Prinsip Penggunaan AI Lokal (Ollama)
 

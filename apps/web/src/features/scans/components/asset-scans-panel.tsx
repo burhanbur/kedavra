@@ -197,11 +197,11 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
                 </option>
                 {mode === 'black_box' ? (
                   <>
-                    <option value="standard">
-                      Standard (Safe + Nuclei template aman terkurasi)
+                    <option value="standard" disabled>
+                      Standard (belum aktif — menunggu isolasi runtime Nuclei)
                     </option>
-                    <option value="active">
-                      Active (Standard + CVE terkurasi — wajib persetujuan tertulis)
+                    <option value="active" disabled>
+                      Active (belum aktif — menunggu isolasi runtime Nuclei)
                     </option>
                   </>
                 ) : null}
@@ -224,7 +224,11 @@ export function AssetScansPanel({ assetId }: { readonly assetId: string }) {
             <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="note">
               Peringatan: Gunakan HANYA akun test non-admin sementara. Profil kedaluwarsa otomatis ditolak oleh server.
             </p>
-          ) : null}
+          ) : (
+            <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600" role="note">
+              Profil Standard/Active (Nuclei) sengaja dinonaktifkan sampai isolasi jaringan egress fail-closed tersedia di runtime. Gunakan Passive atau Safe.
+            </p>
+          )}
           {actionError ? (
             <p
               className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700"

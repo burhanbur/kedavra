@@ -27,7 +27,7 @@ Setiap phase dipecah menjadi tiket kecil (*vertical slice*) agar mudah dikerjaka
 
 ## Phase 3 — White-Box Suite, Deep Pentest Integration, Collaboration & Reporting
 1. **[P3-01] Tech Stack Fingerprinting** — Deteksi server, framework, CMS, versi & simpan di `asset_technologies`.
-2. **[P3-02] Integrasi Nuclei Terisolasi** — Worker wrapper tanpa shell string (`exec.CommandContext`) + template terkurasi untuk profil `standard`/`active` (wajib approval).
+2. **[P3-02] Fondasi Runner Nuclei Terisolasi (Nonaktif)** — Wrapper tanpa shell string (`exec.CommandContext`), env minimal, approval gate `assets.approve_active`, dan katalog JSONL lokal per profil (`KEDAVR-17`). Eksekusi runtime tetap **dinonaktifkan** sampai isolasi jaringan egress fail-closed ditegakkan di tiket lanjutan.
 3. **[P3-03] Komentar & Upload Bukti Temuan** — `finding_comments` & `finding_evidences` dengan validasi MIME/size.
 4. **[P3-04] Generator Laporan Keamanan (Markdown/HTML/PDF)** — Export laporan eksekutif & teknis, **matriks cakupan OWASP Top 10:2025** (`Automated` / `Manual Verified` / `Not Checked`), + opsi *executive summary* AI Ollama + simpan artifact.
 5. **[P3-05] Supply Chain Lockfile Audit (`A03:2025`)** — Migrasi `dependency_scans`, unggah & parse manifest aman (`composer.lock`, `package-lock.json`, `go.sum`, `requirements.txt`), query kerentanan via OSV API tanpa menyimpan source code + UI hasil audit.
