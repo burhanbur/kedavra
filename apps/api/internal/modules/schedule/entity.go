@@ -11,7 +11,7 @@ type ScanSchedule struct {
 	AssetID   uuid.UUID  `gorm:"type:uuid;not null" json:"asset_id"`
 	CronExpr  string     `gorm:"type:varchar(100);not null" json:"cron_expr"`
 	Profile   string     `gorm:"type:scan_profile;not null;default:'passive'" json:"profile"`
-	IsEnabled bool       `gorm:"not null;default:true" json:"is_enabled"`
+	IsEnabled bool       `gorm:"not null" json:"is_enabled"`
 	NextRunAt *time.Time `gorm:"type:timestamptz" json:"next_run_at"`
 	LastRunAt *time.Time `gorm:"type:timestamptz" json:"last_run_at"`
 	CreatedBy *uuid.UUID `gorm:"type:uuid" json:"created_by"`

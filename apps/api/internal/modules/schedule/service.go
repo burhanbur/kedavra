@@ -26,14 +26,19 @@ type assetRow struct {
 	ActiveScanApprovedAt *time.Time `gorm:"column:active_scan_approved_at"`
 }
 
+// StaleQueuedRunTimeout defines when a queued scan run that never started (e.g., lost
+// queue job after DB commit) is marked failed so it cannot block future schedules forever.
+const StaleQueuedRunTimeout = 15 * time.Minute
+
 // Service manages per-asset scan schedules and idempotently dispatches due scan runs.
 type Service struct {
-	db         *gorm.DB
-	audit      *auditlog.Service
-	dispatcher scan.Dispatcher
-	policy     scan.ScanPolicy
-	logger     *slog.Logger
-	now        func() time.Time
+	db               *gorm.DB
+	audit            *auditlog.Service
+	dispatcher       scan.Dispatcher
+	policy           scan.ScanPolicy
+	logger           *slog.Logger
+	now              func() time.Time
+	staleQueuedAfter time.Duration
 }
 
 func NewService(db *gorm.DB, audit *auditlog.Service, dispatcher scan.Dispatcher, policy scan.ScanPolicy, logger *slog.Logger) *Service {
@@ -41,12 +46,13 @@ func NewService(db *gorm.DB, audit *auditlog.Service, dispatcher scan.Dispatcher
 		logger = slog.Default()
 	}
 	return &Service{
-		db:         db,
-		audit:      audit,
-		dispatcher: dispatcher,
-		policy:     policy,
-		logger:     logger,
-		now:        func() time.Time { return time.Now().UTC() },
+		db:               db,
+		audit:            audit,
+		dispatcher:       dispatcher,
+		policy:           policy,
+		logger:           logger,
+		now:              func() time.Time { return time.Now().UTC() },
+		staleQueuedAfter: StaleQueuedRunTimeout,
 	}
 }
 
@@ -137,7 +143,7 @@ func (s *Service) Create(ctx context.Context, rawAssetID string, req CreateSched
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		if txErr := tx.Create(&created).Error; txErr != nil {
+		if txErr := tx.Select("*").Create(&created).Error; txErr != nil {
 			return apperror.Internal(txErr)
 		}
 		return s.audit.RecordInTx(ctx, tx, auditlog.Entry{
@@ -293,6 +299,7 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 		return summary, err
 	}
 
+	var dispatchErrs []error
 	for _, schedID := range dueIDs {
 		summary.Checked++
 		var claimedRunID uuid.UUID
@@ -356,7 +363,30 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 				}
 			}
 
-			// Skip cleanly if another queued/running scan already exists for this asset.
+			// Recover stale queued runs that never started so a lost job cannot block future schedules forever.
+			staleAfter := s.staleQueuedAfter
+			if staleAfter <= 0 {
+				staleAfter = StaleQueuedRunTimeout
+			}
+			staleCutoff := utcNow.Add(-staleAfter)
+			recoverRes := tx.Exec(`
+				UPDATE scan_runs
+				SET status = 'failed'::scan_run_status,
+				    error_message = 'Job scan tidak diterima worker melewati batas waktu antre.',
+				    finished_at = ?
+				WHERE asset_id = ?
+				  AND status = 'queued'::scan_run_status
+				  AND started_at IS NULL
+				  AND created_at <= ?
+			`, utcNow, sched.AssetID, staleCutoff)
+			if recoverRes.Error != nil {
+				return recoverRes.Error
+			}
+			if recoverRes.RowsAffected > 0 {
+				s.logger.Warn("recovered stale queued scan runs", "asset_id", sched.AssetID, "count", recoverRes.RowsAffected)
+			}
+
+			// Skip cleanly if another fresh queued or running scan already exists for this asset.
 			var hasActive bool
 			if txErr := tx.Raw(`
 				SELECT EXISTS(
@@ -413,6 +443,7 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 		if err != nil {
 			summary.Failed++
 			s.logger.Error("schedule claim failed", "schedule_id", schedID, "error", err)
+			dispatchErrs = append(dispatchErrs, err)
 			continue
 		}
 		if !shouldDispatch {
@@ -424,22 +455,29 @@ func (s *Service) DispatchDue(ctx context.Context, now time.Time) (DispatchSumma
 		}); dispErr != nil {
 			summary.Failed++
 			s.logger.Error("schedule dispatch enqueue failed", "scan_run_id", claimedRunID, "error", dispErr)
-			s.markRunFailedDetached(claimedRunID, "Gagal memasukkan scan terjadwal ke antrean worker.")
+			if markErr := s.markRunFailedDetached(claimedRunID, "Gagal memasukkan scan terjadwal ke antrean worker."); markErr != nil {
+				s.logger.Error("schedule mark failed error", "scan_run_id", claimedRunID, "error", markErr)
+				dispatchErrs = append(dispatchErrs, markErr)
+			}
 			continue
 		}
 		summary.Dispatched++
 	}
-	return summary, nil
+	return summary, errors.Join(dispatchErrs...)
 }
 
-func (s *Service) markRunFailedDetached(runID uuid.UUID, msg string) {
+func (s *Service) markRunFailedDetached(runID uuid.UUID, msg string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.db.WithContext(ctx).Exec(`
+	res := s.db.WithContext(ctx).Exec(`
 		UPDATE scan_runs
 		SET status = 'failed'::scan_run_status, error_message = ?, finished_at = ?
-		WHERE id = ? AND status IN ('queued', 'running')
-	`, msg, s.now(), runID).Error
+		WHERE id = ? AND status = 'queued'::scan_run_status
+	`, msg, s.now(), runID)
+	if res.Error != nil {
+		return res.Error
+	}
+	return nil
 }
 
 // StartLoop runs DispatchDue periodically until ctx is cancelled.
